@@ -29,8 +29,9 @@
     quality    v7: VMAF [or SSIM] of every probe against the source after the same crop and scale
     gui        the window
 
-  plan.csv columns: start,end,noise,level,iso     (times in seconds)
-  You can edit level (1-5) and iso (any of 100 to 6400) by hand in Notepad, then run build again.
+  plan.csv columns: start,end,noise,level9,iso     (times in seconds)
+  You can edit level (1-9) and iso (any of 100 to 6400) by hand in Notepad, then run build again.
+  Plans from before 1.1 [header ...,level,iso, levels 1-5] are converted to the nine levels when read.
 
   Grain tables are found by name: <width>x<height>-SRGB-ISO400.tbl [SDR], -PQ- [HDR10] and -HLG-.
   Older names keep working: ...ISO400.tbl for SDR, ...ISO400_HDR.tbl or -BT2020- for HDR10.
@@ -46,7 +47,7 @@ param(
     [string]$Crop = 'null',
     [string]$PreFilter = 'null',
     [double]$Duration = 0,
-    [int]$BaseLevel = 3,
+    [int]$BaseLevel = 7,
     [double]$SceneThreshold = 0.30,
     [double]$MinSeg = 12,
     [double]$MaxSeg = 90,
@@ -77,7 +78,7 @@ param(
     [string]$Target = '',
     [string]$Fps = '24000/1001',
     [double]$NoiseEvery = 1.0,
-    [int]$Level = 3,
+    [int]$Level = 7,
     [int]$ScaleW = 0,
     [string]$CropBox = '',
     [int]$DeviceId = 0,
@@ -98,6 +99,12 @@ param(
     [double]$KnlScale = 1.0,
     [int]$Points = 6,
     [int]$BaseIso = 0,
+    [string]$GrainPct = '100',
+    [string]$Model = '',
+    [string]$SvtExe = '',
+    [string]$Protect = '0',
+    [string]$Skin = '0',
+    [string]$Remove = '',
     [double]$MinKfGap = 2.0,
     [double]$SoftThreshold = 0.12
 )
@@ -108,15 +115,43 @@ $inv = [System.Globalization.CultureInfo]::InvariantCulture
 # ---------------------------------------------------------------------------------------------
 # Tunables
 # ---------------------------------------------------------------------------------------------
-# hqdn3d strengths per level: luma_spatial, chroma_spatial, luma_tmp, chroma_tmp.
-# Levels 1-4 equal your static Digital / ISO 200 / ISO 400 / ISO 800 profiles, level 5 is heavier than any of them.
+# hqdn3d strengths per level: luma_spatial, chroma_spatial, luma_tmp, chroma_tmp. Only workflow 4 [HDR to SDR
+# tonemap, which filters in ffmpeg] uses hqdn3d since 1.1. Levels 5-9 are the classic levels 1-5 of v4.3.
 $LevelHq = @{
-    1 = @(1.5, 1.2, 2.5, 2.0)
-    2 = @(2.2, 1.8, 3.5, 2.7)
-    3 = @(3.0, 2.5, 4.5, 3.5)
-    4 = @(5.0, 4.0, 7.0, 5.5)
-    5 = @(6.5, 5.2, 9.0, 7.0)
+    0 = @(0.0, 0.0, 0.0, 0.0)
+    1 = @(0.3, 0.2, 0.7, 0.6)
+    2 = @(0.5, 0.4, 0.9, 0.8)
+    3 = @(0.7, 0.5, 1.3, 1.1)
+    4 = @(1.0, 0.8, 1.8, 1.5)
+    5 = @(1.5, 1.2, 2.5, 2.0)
+    6 = @(2.2, 1.8, 3.5, 2.7)
+    7 = @(3.0, 2.5, 4.5, 3.5)
+    8 = @(5.0, 4.0, 7.0, 5.5)
+    9 = @(6.5, 5.2, 9.0, 7.0)
 }
+
+# 1.1: denoise levels 0-9 on one fixed ladder of KNLMeansCL strengths [about 32% per step]. Level 0 is
+# no denoise. Levels 5-9 are the strengths of 1.0 [0.70 to 2.20]; 1-4 are lighter, for clean films.
+$LevelMax = 9
+$HLadder = @(0.0, 0.25, 0.33, 0.44, 0.57, 0.76, 1.00, 1.32, 1.75, 2.30)
+# The film-relative plan [used when the film's grain was not measured, and for workflow 4]: one level is
+# one octave of grain ISO, as in v4.3
+$LevelStep = 1.0
+# 1.1 plans: the iso column is the table's own ISO at 100% grain [no hidden multiplier]
+$PlanHeader = 'start,end,noise,level9,iso_table'
+# Measured plan: how much of the grain [its energy] the denoiser removes, and the strongest level it may use
+$RemoveShare = 0.8
+# 1.1: -Remove 60-95 [percent] or 0.6-0.95 sets it per file
+if ($Remove -ne '') {
+    $rv = 0.0
+    if ([double]::TryParse($Remove, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$rv)) {
+        if ($rv -gt 1.0) { $rv = $rv / 100.0 }
+        if ($rv -ge 0.3 -and $rv -le 0.95) { $RemoveShare = $rv }
+    }
+}
+$TopLevel = 8
+# Film-relative plan only: synthesis gave back about half of the removed grain at the plan ISO in 1.0
+$RelGrainMul = 2.8
 
 # Chapter names that mark end credits (only counted in the last 40% of the film) and intros (skipped anywhere)
 $CreditsRx = '(?i)(^|[^a-z])(end\s*credits|closing\s*credits|credits|ending|outro|ed|next\s*episode|preview)([^a-z]|$)'
@@ -133,14 +168,131 @@ function Fmt3([double]$x) { return $x.ToString('0.000', $inv) }
 function Fmt1([double]$x) { return $x.ToString('0.0', $inv) }
 
 function Get-HqString([int]$level) {
-    $v = $LevelHq[$level]
+    $v = $LevelHq[[math]::Min($LevelMax, [math]::Max(0, $level))]
     return ((Fmt1 $v[0]) + ':' + (Fmt1 $v[1]) + ':' + (Fmt1 $v[2]) + ':' + (Fmt1 $v[3]))
 }
 
-# One denoise level = one octave of grain: 1 = 100, 2 = 200, 3 = 400, 4 = 800, 5 = 1600
+# Grain ISO per denoise level for the film-relative plan: one octave per level, ISO 400 at level 7
 function Get-IsoForLevel([int]$level) {
-    $l = [math]::Min(5, [math]::Max(1, $level))
-    return [int](400 * [math]::Pow(2, $l - 3))
+    $l = [math]::Min($LevelMax, [math]::Max(1, $level))
+    return (Snap-Iso (400 * [math]::Pow(2, $LevelStep * ($l - 7))))
+}
+
+# Ladder strengths as a list [for vpy and the window]
+function Get-LadderText([double]$scale) {
+    if ($scale -le 0) { $scale = 1.0 }
+    return ((@($HLadder | ForEach-Object { ([math]::Round($_ * $scale, 3)).ToString('0.###', $inv) })) -join ',')
+}
+
+# 1.1 grain amount in percent of the removed grain [100 = all of it back]. 1.1 kept a multiplier
+# [1 to 8] under the same profile key: those values mean 100%.
+function Get-GrainPct {
+    $v = To-Num $GrainPct
+    if ($v -lt 10 -or $v -gt 400) { $v = 100.0 }
+    return $v
+}
+
+# Table ISO for a plan row: the plan's ISO is the grain at 100%; amplitude follows the square root of ISO,
+# so 80% of the grain is 0.64 times the ISO
+function Get-GrainIso([int]$iso) {
+    $k = (Get-GrainPct) / 100.0
+    $v = [math]::Round($iso * $k * $k / 10.0) * 10
+    return [int][math]::Min(25600, [math]::Max(25, $v))
+}
+
+# Table ISO for the static grain choices [ISO 200/400/800 or the window's ISO]: the plain ISO gave back
+# only about half of the grain, so it is raised as in 1.1 [x2.8 at 100%]
+function Get-StaticIso([int]$iso) {
+    return (Get-GrainIso ([int][math]::Round($iso * $RelGrainMul)))
+}
+
+# ISO rounded to sixths of an octave [then to 10], kept between 25 and 25600
+function Quant-Iso([double]$iso) {
+    if ($iso -le 25) { return 25 }
+    $q = [math]::Pow(2, [math]::Round(6.0 * [math]::Log($iso, 2)) / 6.0)
+    $v = [math]::Round($q / 10.0) * 10
+    return [int][math]::Min(25600, [math]::Max(25, $v))
+}
+
+# 1.1 grain model of one film [knlm_calibration.txt]: k = KNLMeansCL strength per unit of grain that removes
+# RemoveShare of the grain energy, curve = how much grain is left [share of the amplitude] at strength x grain,
+# c400 = grain the ISO 400 table puts back at this output size [the same 10-bit measure]
+function Read-NoiseModel([string]$path) {
+    if ($path -eq '' -or -not (Test-Path -LiteralPath $path)) { return $null }
+    try {
+        $kv = Read-KeyValueFile $path
+        $k = To-Num $kv['k']
+        if ($k -le 0) { return $null }
+        $xs = New-Object System.Collections.Generic.List[double]
+        $rs = New-Object System.Collections.Generic.List[double]
+        foreach ($pr in ([string]$kv['curve']).Split(';')) {
+            $ab = $pr.Split(':')
+            if ($ab.Count -eq 2) { $xs.Add((To-Num $ab[0])); $rs.Add((To-Num $ab[1])) }
+        }
+        if ($xs.Count -lt 3) { return $null }
+        $c = To-Num $kv['c400']
+        if ($c -le 0) { $c = 2.0 }
+        $mo = New-Object PSObject -Property @{ K = $k; X = $xs.ToArray(); R = $rs.ToArray(); C400 = $c; Floor = (To-Num $kv['floor']); XK = $k }
+        $mo.XK = Get-XForShare $mo $RemoveShare
+        return $mo
+    }
+    catch { return $null }
+}
+
+# Share of the grain amplitude left at strength/grain = x [linear between the measured points]
+function Get-ResidualShare($m, [double]$x) {
+    if ($x -le 0) { return 1.0 }
+    $px = $m.X
+    $pr = $m.R
+    if ($x -le $px[0]) { return [math]::Min(1.0, 1.0 - (1.0 - $pr[0]) * $x / [math]::Max(1e-6, $px[0])) }
+    for ($i = 1; $i -lt $px.Count; $i++) {
+        if ($x -le $px[$i]) {
+            $t = ($x - $px[$i - 1]) / [math]::Max(1e-6, $px[$i] - $px[$i - 1])
+            return [math]::Min(1.0, [math]::Max(0.0, $pr[$i - 1] + ($pr[$i] - $pr[$i - 1]) * $t))
+        }
+    }
+    return [math]::Max(0.0, $pr[$pr.Count - 1])
+}
+
+# One scene of the measured plan: @(level, ISO of the grain to put back at 100%)
+# 1.1: strength per unit of grain that leaves the wanted share of the grain [inverse of the measured curve],
+# so the share can change without measuring the film again
+function Get-XForShare($m, [double]$share) {
+    $want = [math]::Sqrt([math]::Max(0.0, 1.0 - $share))
+    $px = $m.X
+    $pr = $m.R
+    if ($want -ge $pr[0]) { return [math]::Max(1e-4, $px[0] * (1.0 - $want) / [math]::Max(1e-6, 1.0 - $pr[0])) }
+    for ($i = 1; $i -lt $px.Count; $i++) {
+        if ($want -ge $pr[$i]) {
+            $d = $pr[$i - 1] - $pr[$i]
+            $t = 0.0
+            if ($d -gt 1e-9) { $t = ($pr[$i - 1] - $want) / $d }
+            return ($px[$i - 1] + ($px[$i] - $px[$i - 1]) * $t)
+        }
+    }
+    return $px[$px.Count - 1]
+}
+
+function Get-MeasuredScene($m, [double]$measured, [double]$scale) {
+    # the measure is grain plus a little picture [the floor found by the calibration]
+    $sigma = [math]::Sqrt([math]::Max(0.0, $measured * $measured - $m.Floor * $m.Floor))
+    if ($sigma -le 0.05) { return @(0, 25.0) }
+    $h = $m.XK * $scale * $sigma
+    $top = [double]$HLadder[$TopLevel]
+    if ($h -gt $top) { $h = $top }
+    $lvl = 0
+    if ($h -ge 0.75 * $HLadder[1]) {
+        $bd = [double]::MaxValue
+        for ($l = 1; $l -le $TopLevel; $l++) {
+            $d = [math]::Abs([math]::Log($h / $HLadder[$l]))
+            if ($d -lt $bd) { $bd = $d; $lvl = $l }
+        }
+    }
+    $left = 1.0
+    if ($lvl -gt 0) { $left = Get-ResidualShare $m ([double]$HLadder[$lvl] / $sigma) }
+    $removed = $sigma * [math]::Sqrt([math]::Max(0.0, 1.0 - $left * $left))
+    $iso = 400.0 * [math]::Pow($removed / $m.C400, 2)
+    return @($lvl, $iso)
 }
 
 # Grain ISO steps [the same ladder as BlueSwordM's photon noise sets]
@@ -800,10 +952,13 @@ function Read-Plan {
     $lineNo = 0
     foreach ($ln in (Get-Content -LiteralPath $planCsv)) {
         $lineNo++
-        if ($lineNo -eq 1) { continue }
+        if ($lineNo -eq 1) {
+            if ($ln.Trim() -ne $PlanHeader) { throw 'plan.csv was made by an older version [its levels and ISO mean something else]. Analyse the film again.' }
+            continue
+        }
         if ($ln.Trim() -eq '') { continue }
         $f = $ln.Split(',')
-        if ($f.Count -lt 5) { throw "plan.csv line ${lineNo}: expected 5 columns (start,end,noise,level,iso)." }
+        if ($f.Count -lt 5) { throw "plan.csv line ${lineNo}: expected 5 columns (start,end,noise,level9,iso_table)." }
         try {
             $row = New-Object PSObject -Property @{
                 Start = [double]::Parse($f[0].Trim(), $inv)
@@ -814,7 +969,7 @@ function Read-Plan {
             }
         }
         catch { throw "plan.csv line ${lineNo}: cannot read the numbers. Use a dot as decimal separator. ($($_.Exception.Message))" }
-        if ($row.Level -lt 1 -or $row.Level -gt 5) { throw "plan.csv line ${lineNo}: level must be 1 to 5." }
+        if ($row.Level -lt 0 -or $row.Level -gt $LevelMax) { throw "plan.csv line ${lineNo}: level must be 0 to 9 [0 = no denoise]." }
         if ($row.Iso -lt 25 -or $row.Iso -gt 25600) { throw "plan.csv line ${lineNo}: iso must be between 25 and 25600 [the usual steps are 100 to 6400]." }
         if ($row.End -le $row.Start) { throw "plan.csv line ${lineNo}: end must be larger than start." }
         [void]$rows.Add($row)
@@ -1159,25 +1314,48 @@ function Invoke-Analyze {
     if ($median -lt 0.05) { $median = 0.05 }
     Write-Host ("  Median noise of the film: {0} (10-bit luma units)." -f (Fmt3 $median))
 
-    # 4. noise -> level, relative to the film's own median. $lc keeps the unrounded value for the grain ISO.
+    $mdl = Read-NoiseModel $Model
     $lv = New-Object int[] $segs.Count
-    $lc = New-Object double[] $segs.Count
-    for ($i = 0; $i -lt $segs.Count; $i++) {
-        if ($noise[$i] -le 0) { $lv[$i] = $BaseLevel; $lc[$i] = $BaseLevel; continue }
-        $ratio = [math]::Max($noise[$i], 0.01) / $median
-        $lc[$i] = [math]::Min(5.0, [math]::Max(1.0, $BaseLevel + $Gain * [math]::Log($ratio, 2)))
-        $off = [int][math]::Round($Gain * [math]::Log($ratio, 2))
-        $lv[$i] = [math]::Min(5, [math]::Max(1, $BaseLevel + $off))
-    }
-
-    # 4b. grain ISO: one level = one octave, measured from the base ISO at the film's median, so the grain
-    #     follows the film in small steps [100, 200, 260, 320, 400 ... 6400] instead of 200/400/800 only.
-    #     One-scene blips are evened out, and between neighbouring scenes the grain moves at most one
-    #     octave [two when both scenes are 20 s or longer: a real change, like a flashback on other stock].
-    $isoBase = $BaseIso
-    if ($isoBase -le 0) { $isoBase = Get-IsoForLevel $BaseLevel }
     $oc = New-Object double[] $segs.Count
-    for ($i = 0; $i -lt $segs.Count; $i++) { $oc[$i] = $lc[$i] - $BaseLevel }
+    if ($null -ne $mdl) {
+        # 4m. 1.1 measured plan: the denoise strength follows each scene's own grain [about 80% of its energy
+        #     is removed, up to level 8], and the grain put back is what was removed, from the measured tables
+        $ksc = [math]::Min(3.0, [math]::Max(0.3, $KnlScale))
+        $isoRaw = New-Object double[] $segs.Count
+        $hs = 0
+        for ($i = 0; $i -lt $segs.Count; $i++) {
+            $sg = $noise[$i]
+            if ($sg -le 0) { $sg = $median }
+            $msr = Get-MeasuredScene $mdl $sg $ksc
+            $lv[$i] = [int]$msr[0]
+            $isoRaw[$i] = [double]$msr[1]
+            if ([int]$msr[0] -ge $TopLevel) { $hs++ }
+        }
+        $posIso = @($isoRaw | Where-Object { $_ -gt 25 })
+        $isoBase = 100.0
+        if ($posIso.Count -gt 0) { $isoBase = Get-Median ([double[]]$posIso) }
+        if ($isoBase -lt 25) { $isoBase = 25.0 }
+        for ($i = 0; $i -lt $segs.Count; $i++) { $oc[$i] = [math]::Log([math]::Max(25.0, $isoRaw[$i]) / $isoBase, 2) }
+        Write-Host ("  Measured plan: the grain of every scene sets its denoise strength [{0}% of the grain energy removed, at most level {1}]; the grain put back is what was removed. Typical scene: ISO {2}." -f [math]::Round(100 * $RemoveShare), $TopLevel, [math]::Round($isoBase))
+        if ($hs -gt 0) { Write-Host ("  {0} grainy segments reached the strongest level allowed; they keep a little more of their own grain." -f $hs) }
+    }
+    else {
+        # 4. film-relative plan [no grain measurement]: noise -> level against the film's own median
+        $lc = New-Object double[] $segs.Count
+        for ($i = 0; $i -lt $segs.Count; $i++) {
+            if ($noise[$i] -le 0) { $lv[$i] = $BaseLevel; $lc[$i] = $BaseLevel; continue }
+            $ratio = [math]::Max($noise[$i], 0.01) / $median
+            $lc[$i] = [math]::Min([double]$LevelMax, [math]::Max(1.0, $BaseLevel + $Gain * [math]::Log($ratio, 2)))
+            $off = [int][math]::Round($Gain * [math]::Log($ratio, 2))
+            $lv[$i] = [math]::Min($LevelMax, [math]::Max(1, $BaseLevel + $off))
+        }
+        # 4b. grain ISO: one level = one octave from the base ISO at the film's median
+        $isoBase = $BaseIso
+        if ($isoBase -le 0) { $isoBase = Get-IsoForLevel $BaseLevel }
+        for ($i = 0; $i -lt $segs.Count; $i++) { $oc[$i] = ($lc[$i] - $BaseLevel) * $LevelStep }
+    }
+    # One-scene blips are evened out, and between neighbouring scenes the grain moves at most one octave
+    # [two when both scenes are 20 s or longer: a real change, like a flashback on other stock]
     if ($segs.Count -ge 3) {
         $sm2 = New-Object double[] $segs.Count
         for ($i = 0; $i -lt $segs.Count; $i++) { $sm2[$i] = $oc[$i] }
@@ -1195,8 +1373,13 @@ function Invoke-Analyze {
         if ((([double]$segs[$i][1] - [double]$segs[$i][0]) -ge 20) -and (([double]$segs[$i - 1][1] - [double]$segs[$i - 1][0]) -ge 20)) { $lim = 2.0 }
         $oc[$i] = [math]::Min($oc[$i - 1] + $lim, [math]::Max($oc[$i - 1] - $lim, $oc[$i]))
     }
+    # iso_table: the table's own ISO at 100% grain [quantised to sixths of an octave, so a film needs a few
+    # dozen tables at most]. The film-relative plan keeps the ladder and the 1.0 correction [x2.8].
     $isoOf = New-Object int[] $segs.Count
-    for ($i = 0; $i -lt $segs.Count; $i++) { $isoOf[$i] = Snap-Iso ($isoBase * [math]::Pow(2, $oc[$i])) }
+    for ($i = 0; $i -lt $segs.Count; $i++) {
+        if ($null -ne $mdl) { $isoOf[$i] = Quant-Iso ($isoBase * [math]::Pow(2, $oc[$i])) }
+        else { $isoOf[$i] = Quant-Iso ((Snap-Iso ($isoBase * [math]::Pow(2, $oc[$i]))) * $RelGrainMul) }
+    }
 
     # 5. smoothing: only remove one-segment flicker of a single level; real jumps of 2+ levels are kept
     if ($segs.Count -ge 3) {
@@ -1212,11 +1395,11 @@ function Invoke-Analyze {
     for ($i = 1; $i -lt $segs.Count; $i++) {
         $lo = $lv[$i - 1] - $MaxStep
         $hi = $lv[$i - 1] + $MaxStep
-        $lv[$i] = [math]::Min($hi, [math]::Max($lo, $lv[$i]))
+        if ($null -eq $mdl) { $lv[$i] = [math]::Min($hi, [math]::Max($lo, $lv[$i])) }
     }
 
     # 6. write plan.csv
-    $out = @('start,end,noise,level,iso')
+    $out = @($PlanHeader)
     for ($i = 0; $i -lt $segs.Count; $i++) {
         $nz = $noise[$i]
         if ($nz -lt 0) { $nz = 0 }
@@ -1241,7 +1424,8 @@ function Invoke-Summary {
     $first = [double]$rows[0].Start
     $last = [double]$rows[$rows.Count - 1].End
     $total = $last - $first
-    $byLevel = @{ 1 = 0.0; 2 = 0.0; 3 = 0.0; 4 = 0.0; 5 = 0.0 }
+    $byLevel = @{}
+    for ($k = 0; $k -le $LevelMax; $k++) { $byLevel[$k] = 0.0 }
     $byIso = @{}
     $changes = 0
     for ($i = 0; $i -lt $rows.Count; $i++) {
@@ -1256,13 +1440,13 @@ function Invoke-Summary {
     Write-Host '  ADAPTIVE PLAN'
     Write-Host ("  {0} segments over {1}, {2} denoise level changes." -f $rows.Count, (Format-Clock $total), $changes)
     $parts = @()
-    foreach ($k in 1, 2, 3, 4, 5) { $parts += ("L{0} {1}%" -f $k, (Fmt1 (100.0 * $byLevel[$k] / $total))) }
+    for ($k = 0; $k -le $LevelMax; $k++) { if ($byLevel[$k] -le 0) { continue }; $parts += ("L{0} {1}%" -f $k, (Fmt1 (100.0 * $byLevel[$k] / $total))) }
     Write-Host ('  Denoise levels: ' + ($parts -join '   '))
     $parts = @()
     foreach ($k in @($byIso.Keys | Sort-Object)) { $parts += ("ISO{0} {1}%" -f $k, (Fmt1 (100.0 * $byIso[$k] / $total))) }
-    Write-Host ('  Grain ISO:      ' + ($parts -join '   '))
+    Write-Host ('  Grain ISO:      ' + ($parts -join '   ') + '   [at 100%]')
     Write-Host ''
-    Write-Host '  Timeline, one digit per minute (denoise level 1-5):'
+    Write-Host '  Timeline, one digit per minute (denoise level 0-9, 0 = none):'
     $line = ''
     $lineStart = $first
     $t = $first + 30.0
@@ -1305,10 +1489,10 @@ function Invoke-Build {
     # grain_timed.tbl: one E event per run of rows with the same ISO tier
     $blocks = New-Object System.Collections.ArrayList
     for ($i = 0; $i -lt $rows.Count; $i++) {
-        if (($i -eq 0) -or ($rows[$i].Iso -ne $rows[$i - 1].Iso)) {
+        if (($i -eq 0) -or ((Get-GrainIso $rows[$i].Iso) -ne (Get-GrainIso $rows[$i - 1].Iso))) {
             $st = 0.0
             if ($i -gt 0) { $st = [double]$rows[$i].Start }
-            [void]$blocks.Add((New-Object PSObject -Property @{ Start = $st; Iso = [int]$rows[$i].Iso }))
+            [void]$blocks.Add((New-Object PSObject -Property @{ Start = $st; Iso = (Get-GrainIso ([int]$rows[$i].Iso)) }))
         }
     }
     $tables = @{}
@@ -1341,6 +1525,7 @@ function Invoke-Build {
 
     Write-Host ("  Wrote {0} denoise changes: {1}" -f $cmd.Count, $cmdPath)
     Write-Host ("  Wrote {0} grain events:    {1}" -f $blocks.Count, $tblPath)
+    if ((Get-GrainPct) -ne 100) { Write-Host ("  Grain amount {0}%: ISO 400 in the plan = ISO {1} in the table." -f (Get-GrainPct), (Get-GrainIso 400)) }
     if ($made.Count -gt 0) { Write-Host ("  Made new {0}x{1} grain tables for: {2} [saved in tables\photon]" -f $OutW, $OutH, ($made -join ', ')) }
     foreach ($w in $warn) { Write-Host "  [WARNING] $w" }
 }
@@ -1352,15 +1537,15 @@ function Invoke-Lookup {
     $rows = Read-Plan
     $mid = $At + ($Length / 2.0)
     $row = Get-RowAt $rows $mid
-    $res = Resolve-Table ([int]$row.Iso)
-    Write-Output ('{0} {1} {2} {3}' -f $row.Level, $row.Iso, (Get-HqString ([int]$row.Level)), $res.Path)
+    $res = Resolve-Table (Get-GrainIso ([int]$row.Iso))
+    Write-Output ('{0} {1} {2} {3}' -f $row.Level, (Get-GrainIso ([int]$row.Iso)), (Get-HqString ([int]$row.Level)), $res.Path)
 }
 
 # ---------------------------------------------------------------------------------------------
 # table
 # ---------------------------------------------------------------------------------------------
 function Invoke-Table {
-    $r = Resolve-Table $Iso
+    $r = Resolve-Table (Get-StaticIso $Iso)
     $kind = 'nearest'
     if ($r.Legacy) { $kind = 'legacy' } elseif ($r.Made) { $kind = 'made' } elseif ($r.Exact) { $kind = 'exact' }
     $m = 0
@@ -1754,7 +1939,14 @@ function Invoke-Probes {
 
     # 4. evenly spaced targets, moved out of intro chapters
     $pts = New-Object System.Collections.Generic.List[double]
-    for ($i = 0; $i -lt $count; $i++) { $pts.Add($lo + ($i + 0.5) * ($hi - $lo) / $count) }
+    # 1.1: the first probe sits in the opening minutes [titles over picture and establishing shots are often
+    # the most expensive part, and the estimates of 1.1/1.1 came out 11-14% low without them]
+    $first = [math]::Min($lo, [math]::Max(60.0, $dur * 0.015))
+    if ($count -ge 2) {
+        $pts.Add($first)
+        for ($i = 1; $i -lt $count; $i++) { $pts.Add($lo + ($i - 0.5) * ($hi - $lo) / ($count - 1)) }
+    }
+    else { $pts.Add($lo + 0.5 * ($hi - $lo)) }
     for ($i = 0; $i -lt $pts.Count; $i++) {
         foreach ($e in $excl) {
             $p = $pts[$i]
@@ -1921,6 +2113,18 @@ function Invoke-Watch {
     $enc = [System.Text.Encoding]::Default
     try { $enc = [System.Text.Encoding]::GetEncoding([Console]::OutputEncoding.CodePage) } catch { }
     $warned = $false
+
+    # 1.1 load meter: CPU and GPU use, written next to watch.txt for the window [load.txt]
+    $loadFile = ''
+    if ($InfoFile -ne '') { $loadFile = Join-Path (Split-Path -Parent $InfoFile) 'load.txt' }
+    $cpuCtr = $null
+    foreach ($cc in @(@('Processor Information', '% Processor Utility'), @('Processor', '% Processor Time'))) {
+        try { $cpuCtr = New-Object System.Diagnostics.PerformanceCounter($cc[0], $cc[1], '_Total'); [void]$cpuCtr.NextValue(); break }
+        catch { $cpuCtr = $null }
+    }
+    $gpuCat = $null
+    try { $gpuCat = New-Object System.Diagnostics.PerformanceCounterCategory('GPU Engine'); [void]$gpuCat.GetInstanceNames() } catch { $gpuCat = $null }
+    $gpuCtrs = @{}
     $etaName = ''
     $etaT0 = Get-Date
     $etaO0 = 0.0
@@ -1929,7 +2133,9 @@ function Invoke-Watch {
         if ($parentPid -gt 0 -and -not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }
 
         if ($CpuMode -ne 'off') {
-            foreach ($p in @(Get-Process -Name 'ffmpeg', 'SvtAv1EncApp' -ErrorAction SilentlyContinue)) {
+            # 1.1: vspipe too - it runs the GPU denoise and feeds the encoder, so it must not be put on
+            # the slow cores by Windows' efficiency mode while the encoder waits for its frames
+            foreach ($p in @(Get-Process -Name 'ffmpeg', 'SvtAv1EncApp', 'vspipe' -ErrorAction SilentlyContinue)) {
                 try {
                     # the crop scan starts and ends short ffmpeg runs all the time: skip ones that are already gone
                     if ($p.HasExited) { continue }
@@ -1966,6 +2172,35 @@ function Invoke-Watch {
             }
         }
         catch { }
+
+        if ($loadFile -ne '') {
+            try {
+                $cpu = -1
+                if ($null -ne $cpuCtr) { $cpu = [math]::Min(100, [math]::Round($cpuCtr.NextValue())) }
+                $gpu = -1.0
+                $eng = ''
+                if ($null -ne $gpuCat) {
+                    # Task Manager's GPU % is the busiest engine; each engine is shared by all processes
+                    $seen = @{}
+                    $sums = @{}
+                    foreach ($nm in $gpuCat.GetInstanceNames()) {
+                        if ($nm -notmatch 'engtype_') { continue }
+                        $seen[$nm] = $true
+                        if (-not $gpuCtrs.ContainsKey($nm)) {
+                            try { $c = New-Object System.Diagnostics.PerformanceCounter('GPU Engine', 'Utilization Percentage', $nm); [void]$c.NextValue(); $gpuCtrs[$nm] = $c } catch { }
+                            continue
+                        }
+                        $key = $nm -replace '^pid_\d+_', ''
+                        $sums[$key] = [double]$sums[$key] + [double]$gpuCtrs[$nm].NextValue()
+                    }
+                    foreach ($k in @($gpuCtrs.Keys)) { if (-not $seen.ContainsKey($k)) { try { $gpuCtrs[$k].Dispose() } catch { }; $gpuCtrs.Remove($k) } }
+                    foreach ($k in $sums.Keys) { if ($sums[$k] -gt $gpu) { $gpu = $sums[$k]; $eng = ($k -replace '^.*engtype_', '') } }
+                    if ($gpu -gt 100) { $gpu = 100 }
+                }
+                [System.IO.File]::WriteAllText($loadFile, ('cpu=' + $cpu + "`r`ngpu=" + [math]::Round($gpu) + "`r`ngpu_engine=" + $eng + "`r`n"))
+            }
+            catch { }
+        }
 
         Start-Sleep -Seconds 3
     }
@@ -2094,13 +2329,18 @@ $ProfileDefaults = [ordered]@{
     name              = 'Unnamed'
     description       = ''
     preset            = '5'
+    preset_4k         = ''
     crf               = '30'
     crf_tv            = '26'
     mode              = '2'
     grain             = '3'
-    denoiser          = 'hqdn3d'
-    knlm_h            = '0.40,0.60,0.80,1.10,1.45'
-    knlm_chroma       = '1.0'
+    grain_strength    = '100'
+    denoiser          = 'knlm'
+    knlm_h            = 'auto'
+    knlm_chroma       = '1.4'
+    knlm_protect      = '1'
+    knlm_remove       = '80'
+    knlm_skin         = '1'
     knlm_d            = '1'
     knlm_a            = '2'
     knlm_scale        = '1.0'
@@ -2218,6 +2458,7 @@ function Get-Profiles([string]$dir) {
 #       short clips that the full encode only pays once.
 # ---------------------------------------------------------------------------------------------
 function Invoke-Estimate {
+    $pctSaved = '-'
     $fr = Get-FpsPair $Fps
     $fpsV = $fr[0] / $fr[1]
     $dur = $Duration
@@ -2265,10 +2506,16 @@ function Invoke-Estimate {
                     if ($b -le $a) { continue }
                     $rate = $mean
                     $l = [int]$r.Level
-                    if ($byLevel.ContainsKey($l)) {
+                    # 1.1: a level without a probe takes the nearest level that has one [not the film's mean]
+                    $use = -1
+                    for ($dl = 0; $dl -le $LevelMax -and $use -lt 0; $dl++) {
+                        if ($byLevel.ContainsKey($l - $dl)) { $use = $l - $dl }
+                        elseif ($byLevel.ContainsKey($l + $dl)) { $use = $l + $dl }
+                    }
+                    if ($use -ge 0) {
                         $sum = 0.0
-                        foreach ($v in $byLevel[$l]) { $sum += $v }
-                        $rate = $sum / $byLevel[$l].Count
+                        foreach ($v in $byLevel[$use]) { $sum += $v }
+                        $rate = $sum / $byLevel[$use].Count
                     }
                     $vid += $rate * ($b - $a)
                 }
@@ -2277,8 +2524,16 @@ function Invoke-Estimate {
             catch { $vid = $mean * $cr }
         }
         $vid += 0.25 * $mean * ($dur - $cr)
+        # 1.1: what 15 s probes still miss [keyframe spacing, transitions]; two full encodes came out 11% and
+        # 14% above the plain estimate, part of it from the unprobed opening that is sampled now
+        $vid = $vid * 1.06
         $aud = $AudioKbps * 1000.0 / 8.0 * $dur
         $gb = [math]::Round(($vid + $aud) / 1GB, 2).ToString($inv)
+        # 1.1: space saved against the source file
+        if ($Source -ne '' -and (Test-Path -LiteralPath $Source)) {
+            $srcBytes = [double](Get-Item -LiteralPath $Source).Length
+            if ($srcBytes -gt 0) { $pctSaved = [string][math]::Round(100.0 * (1.0 - ($vid + $aud) / $srcBytes)) }
+        }
     }
     $eta = 'N/A'
     if ($ProbeCs -gt 0 -and $ProbeOk -gt 0) {
@@ -2286,7 +2541,7 @@ function Invoke-Estimate {
         $sec = ($dur * $fpsV) / $speed
         $eta = ('{0} at about {1} fps' -f (Format-HM $sec), [math]::Round($speed, 1).ToString($inv))
     }
-    Write-Output ('{0}|{1}|{2}' -f $gb, $eta, $method)
+    Write-Output ('{0}|{1}|{2}|{3}' -f $gb, $eta, $method, $pctSaved)
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -2341,18 +2596,71 @@ n = clip.num_frames
 $VpyTemplate = $VpyHead + @'
 
 DENOISE = {{DENOISE}}
-H = [{{HLIST}}]          # KNLMeansCL strength for denoise levels 1-5
+H = [{{HLIST}}]          # KNLMeansCL strength for denoise levels 0-9 [0 = no denoise]
 CHROMA_H = {{CHROMAH}}   # chroma strength = luma strength * this
 STATIC_LEVEL = {{LEVEL}}
 PLAN = {{PLAN}}          # plan.csv for per-scene levels, or None
+PROTECT = {{PROTECT}}    # 1.1: share of the source kept on edges and texture [0 = off]
+SKIN = {{SKIN}}          # 1.1: share of the source kept on skin [0 = off]
+
+
+def detail_mask(dn):
+    # 1.1 detail protection: edges and texture are found on the denoised picture [grain is gone there, so it
+    # does not count as texture], widened and softened; up to PROTECT of the source is kept there
+    y = core.std.ShufflePlanes(dn, 0, vs.GRAY)
+    e = core.std.Sobel(y)
+    e = core.std.Expr(e, 'x 1200 - 65535 5000 / * 0 max %d min' % int(65535 * PROTECT))
+    e = core.std.Maximum(e)
+    return core.std.BoxBlur(e, hradius=2, vradius=2)
+
+
+def skin_mask(src):
+    # 1.1 skin protection: skin tones sit in one corner of the colour plane [the classic Cb 77-127 and
+    # Cr 133-173 box, for every skin colour], away from the darkest and brightest areas; the mask is
+    # scaled to the picture and softened, and there up to SKIN of the source is kept
+    u = core.std.ShufflePlanes(src, 1, vs.GRAY)
+    v = core.std.ShufflePlanes(src, 2, vs.GRAY)
+    s = core.std.Expr([u, v], 'x 19789 >= x 32639 <= and y 34181 >= y 44461 <= and and %d 0 ?' % int(65535 * SKIN))
+    if s.width != src.width or s.height != src.height:
+        s = core.resize.Bilinear(s, width=src.width, height=src.height)
+    yl = core.std.ShufflePlanes(src, 0, vs.GRAY)
+    s = core.std.Expr([s, yl], 'y 10280 >= y 60395 <= and x 0 ?')
+    return core.std.BoxBlur(s, hradius=3, vradius=3)
+
+
+def protect(src, dn):
+    if PROTECT <= 0 and SKIN <= 0:
+        return dn
+    m = None
+    if PROTECT > 0:
+        try:
+            m = detail_mask(dn)
+        except Exception:
+            m = None
+    if SKIN > 0:
+        try:
+            sk = skin_mask(src)
+            m = sk if m is None else core.std.Expr([m, sk], 'x y max')
+        except Exception:
+            pass
+    if m is None:
+        return dn
+    try:
+        return core.std.MaskedMerge(dn, src, m, planes=[0])
+    except Exception:
+        return dn
 
 
 def knl(c, level):
-    h = H[level - 1]
-    c = core.knlm.KNLMeansCL(c, d=KNL_D, a=KNL_A, s=4, h=h, channels='Y', device_type='gpu', device_id=DEVICE_ID)
+    level = max(0, min(len(H) - 1, level))
+    h = H[level]
+    if h <= 0:
+        return c
+    d = core.knlm.KNLMeansCL(c, d=KNL_D, a=KNL_A, s=4, h=h, channels='Y', device_type='gpu', device_id=DEVICE_ID)
+    d = protect(c, d)
     if CHROMA_H > 0:
-        c = core.knlm.KNLMeansCL(c, d=KNL_D, a=KNL_A, s=4, h=h * CHROMA_H, channels='UV', device_type='gpu', device_id=DEVICE_ID)
-    return c
+        d = core.knlm.KNLMeansCL(d, d=KNL_D, a=KNL_A, s=4, h=h * CHROMA_H, channels='UV', device_type='gpu', device_id=DEVICE_ID)
+    return d
 
 
 r0 = int(arg('start', 0) or 0)
@@ -2394,7 +2702,9 @@ else:
         pieces.append(clip[f0:n])
     out = pieces[0] if len(pieces) == 1 else core.std.Splice(pieces)
 
-out = core.resize.Point(out, format=out.format.replace(bits_per_sample=10).id, dither_type='error_diffusion')
+# 1.1: ordered dither instead of error diffusion. Error diffusion is slow and runs mostly on one core per
+# plane, which took CPU time from the encoder; at 16 to 10 bit the difference cannot be seen.
+out = core.resize.Point(out, format=out.format.replace(bits_per_sample=10).id, dither_type='ordered')
 
 progress = arg('progress')
 if progress:
@@ -2455,8 +2765,9 @@ function Fill-VpyHead([string]$t) {
 
 function Invoke-Vpy {
     if ($OutFile -eq '') { throw '-OutFile is required.' }
-    $hv = @($HList.Split(',') | ForEach-Object { (To-Num $_).ToString('0.###', $inv) })
-    while ($hv.Count -lt 5) { $hv += $hv[$hv.Count - 1] }
+    # 1.1: the fixed ladder of levels 0-9, times the strength from the window [1 when the plan already has it]
+    $ks = [math]::Min(3.0, [math]::Max(0.3, $KnlScale))
+    $hv = @((Get-LadderText $ks).Split(','))
     $plan = 'None'
     if ($PlanDir -ne '') {
         $pp = Join-Path $PlanDir 'plan.csv'
@@ -2464,22 +2775,17 @@ function Invoke-Vpy {
     }
     $den = 'True'
     if ($Denoiser -ne 'knlm') { $den = 'False' }
-    $lvl = [math]::Min(5, [math]::Max(1, $Level))
+    $lvl = [math]::Min($LevelMax, [math]::Max(0, $Level))
     $t = Fill-VpyHead $VpyTemplate
     $t = $t.Replace('{{DENOISE}}', $den)
-    $t = $t.Replace('{{HLIST}}', ($hv[0..4] -join ', ')).Replace('{{CHROMAH}}', $ChromaH.ToString('0.###', $inv))
+    $t = $t.Replace('{{HLIST}}', ($hv -join ', ')).Replace('{{CHROMAH}}', $ChromaH.ToString('0.###', $inv))
     $t = $t.Replace('{{LEVEL}}', $lvl.ToString($inv)).Replace('{{PLAN}}', $plan)
+    $t = $t.Replace('{{PROTECT}}', ([math]::Min(0.9, [math]::Max(0.0, (To-Num $Protect)))).ToString('0.##', $inv))
+    $t = $t.Replace('{{SKIN}}', ([math]::Min(0.9, [math]::Max(0.0, (To-Num $Skin)))).ToString('0.##', $inv))
     [System.IO.File]::WriteAllText($OutFile, $t, (New-Object System.Text.UTF8Encoding($false)))
     Write-Output 'OK'
 }
 
-# ---------------------------------------------------------------------------------------------
-# calibrate  (v7)   prints OK|h1,h2,h3,h4,h5|text   or   FAIL|reason
-# Finds the KNLMeansCL strength that leaves as much grain as each hqdn3d level does, on chunks of this
-# film. hqdn3d is the reference because its levels are what the plan, the grain tables and the estimates
-# were tuned for; KNLMeansCL then removes the same amount of grain but keeps edges and texture better.
-# The result is cached in the plan folder and reused until the crop, scale or KNLMeansCL radius change.
-# ---------------------------------------------------------------------------------------------
 $CalGrid = @(0.0, 0.15, 0.2, 0.27, 0.36, 0.48, 0.64, 0.85, 1.13, 1.5, 2.0, 2.7, 3.6, 4.8, 6.4)
 $CalLen = 20
 $CalSkip = 6
@@ -2557,26 +2863,75 @@ function Get-CalPoints([double]$dur, [double]$fpsV, [int]$count, [string]$cutsPa
     return , $frames
 }
 
+# 1.1: how much grain the ISO 400 table puts back at this output size, in the same 10-bit measure as the
+# analysis. A short ramp [dark to bright] is encoded with the table and decoded with and without the grain.
+# Cached per size and transfer in tables\photon\grain_ref.txt. Returns 0 when it cannot be measured.
+function Get-GrainRef {
+    if ($SvtExe -eq '' -or -not (Test-Path -LiteralPath $SvtExe)) { return 0.0 }
+    $tf = [math]::Max(0, [math]::Min(2, $Hdr))
+    $pdir = Join-Path $TableDir 'photon'
+    $refFile = Join-Path $pdir 'grain_ref.txt'
+    $rk = ('{0}x{1}-tf{2}' -f $OutW, $OutH, $tf)
+    $kv = Read-KeyValueFile $refFile
+    if ($kv.Contains($rk) -and (To-Num $kv[$rk]) -gt 0) { return (To-Num $kv[$rk]) }
+    $tmp = Join-Path $env:TEMP ('razav1_grainref_' + $PID)
+    try {
+        New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        $tbl = (Resolve-Table 400).Path
+        $ff = (Get-Command ffmpeg -ErrorAction Stop).Source
+        $ivf = Join-Path $tmp 'ref.ivf'
+        $gen = ('"{0}" -hide_banner -nostdin -v error -f lavfi -i "nullsrc=s={1}x{2}:r=24,format=yuv420p10le,geq=lum=96+X*800/W:cb=512:cr=512" -frames:v 48 -pix_fmt yuv420p10le -strict -1 -f yuv4mpegpipe -' -f $ff, $OutW, $OutH)
+        $enc = ('"{0}" -i stdin --preset 10 --crf 20 --keyint 48 --film-grain 1 --film-grain-denoise 0 --fgs-table "{1}" -b "{2}"' -f $SvtExe, $tbl, $ivf)
+        [void](Invoke-CmdPipe ($gen + ' | ' + $enc) $tmp)
+        if (-not (Test-Path -LiteralPath $ivf) -or (Get-Item -LiteralPath $ivf).Length -lt 1024) { return 0.0 }
+        [GrainNoise]::Dual = $false
+        $dec = '-hide_banner -nostdin -v error -c:v libdav1d {0}-i "' + $ivf + '" -pix_fmt gray10le -strict -1 -f yuv4mpegpipe -'
+        $with = [GrainNoise]::MeasureFrames($ff, ($dec -f ''))
+        $without = [GrainNoise]::MeasureFrames($ff, ($dec -f '-export_side_data film_grain '))
+        $mg = Get-MeanValid ([double[]]$with) 4 ([math]::Max(0, $with.Count - 4))
+        $m0 = Get-MeanValid ([double[]]$without) 4 ([math]::Max(0, $without.Count - 4))
+        if ($mg -le 0) { return 0.0 }
+        if ($m0 -lt 0) { $m0 = 0.0 }
+        $c = [math]::Sqrt([math]::Max(0.0, $mg * $mg - $m0 * $m0))
+        if ($c -le 0.05) { return 0.0 }
+        New-Item -ItemType Directory -Force -Path $pdir | Out-Null
+        [System.IO.File]::AppendAllText($refFile, ($rk + '=' + $c.ToString('0.0000', $inv) + "`r`n"))
+        return $c
+    }
+    catch { return 0.0 }
+    finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# ---------------------------------------------------------------------------------------------
+# calibrate  (1.1)   prints OK|text   or   FAIL|reason
+# Measures the film's grain: chunks of the film go through KNLMeansCL at a ladder of strengths, and the
+# grain left at each strength gives the curve the plan uses to set every scene's strength [RemoveShare of
+# the grain energy removed] and how much grain to put back. Cached in the plan folder as knlm_calibration.txt.
+# ---------------------------------------------------------------------------------------------
 function Invoke-Calibrate {
     if (($Source -eq '') -or (-not (Test-Path -LiteralPath $Source))) { throw 'Source file not found.' }
-    if ($Duration -lt 120) { throw 'The film is too short to calibrate.' }
+    if ($Duration -lt 120) { throw 'The film is too short to measure.' }
     if ($WorkDir -eq '') { throw '-WorkDir is required.' }
     New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
-    $scale = [math]::Min(3.0, [math]::Max(0.3, $KnlScale))
+    if (-not ('GrainNoise' -as [type])) { Add-Type -TypeDefinition $noiseSource -Language CSharp }
     $cache = Join-Path $WorkDir 'knlm_calibration.txt'
-    $key = ('cal3|d={0}|a={1}|crop={2}|scale={3}|pre={4}|size={5}' -f $KnlD, $KnlA, $CropBox, $ScaleW, $PreFilter, (Get-Item -LiteralPath $Source).Length)
+    $key = ('cal4|d={0}|a={1}|crop={2}|scalew={3}|pre={4}|size={5}|share={6}' -f $KnlD, $KnlA, $CropBox, $ScaleW, $PreFilter, (Get-Item -LiteralPath $Source).Length, $RemoveShare)
+    $c400 = Get-GrainRef
+    $cText = 'grain tables not measured, a standard value is used'
+    if ($c400 -gt 0) { $cText = ('the ISO 400 table puts back {0}' -f $c400.ToString('0.00', $inv)) }
     if (Test-Path -LiteralPath $cache) {
         $kv = Read-KeyValueFile $cache
-        if ([string]$kv['key'] -eq $key -and [string]$kv['h'] -match '^[0-9.]+(,[0-9.]+){4}$') {
-            $hs = @($kv['h'].Split(',') | ForEach-Object { ((To-Num $_) * $scale).ToString('0.###', $inv) })
-            Write-Output ('OK|{0}|reused the calibration for this film: {1}' -f ($hs -join ','), $kv['info'])
+        if ([string]$kv['key'] -eq $key -and (To-Num $kv['k']) -gt 0) {
+            if ($c400 -gt 0 -and [math]::Abs((To-Num $kv['c400']) - $c400) -gt 0.0001) {
+                $kv['c400'] = $c400.ToString('0.0000', $inv)
+                [System.IO.File]::WriteAllLines($cache, [string[]]@($kv.Keys | ForEach-Object { $_ + '=' + $kv[$_] }))
+            }
+            Write-Output ('OK|reused the grain measurement of this film: {0}' -f $kv['info'])
             return
         }
     }
     $exe = Resolve-Vspipe $Vspipe
     if ($exe -eq '') { throw 'vspipe was not found.' }
-    $ffmpegPath = (Get-Command ffmpeg -ErrorAction Stop).Source
-    if (-not ('GrainNoise' -as [type])) { Add-Type -TypeDefinition $noiseSource -Language CSharp }
     $fr = Get-FpsPair $Fps
     $fpsV = $fr[0] / $fr[1]
     $cutsPath = Join-Path $WorkDir 'cuts.txt'
@@ -2585,91 +2940,57 @@ function Invoke-Calibrate {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
     # 1. KNLMeansCL ladder on the GPU [one vspipe run]
-    Say ('  Calibrating KNLMeansCL: {0} strengths on {1} chunks of the film [the first run also indexes the source]...' -f ($CalGrid.Count - 1), $pts.Count)
+    Say ('  Measuring the grain: {0} KNLMeansCL strengths on {1} chunks of the film [the first run also indexes the source]...' -f ($CalGrid.Count - 1), $pts.Count)
     $vpyPath = Join-Path $WorkDir 'calibrate.vpy'
     $gridText = (@($CalGrid | ForEach-Object { $_.ToString('0.###', $inv) }) -join ', ')
     $t = Fill-VpyHead $CalTemplate
     $t = $t.Replace('{{POINTS}}', (($pts | ForEach-Object { $_.ToString($inv) }) -join ', ')).Replace('{{LEN}}', [string]$CalLen).Replace('{{SKIP}}', [string]$CalSkip).Replace('{{HGRID}}', $gridText)
     [System.IO.File]::WriteAllText($vpyPath, $t, (New-Object System.Text.UTF8Encoding($false)))
-    # every frame gives two values: fine grain and grain clumps [2x2 blocks]
-    [GrainNoise]::Dual = $true
+    [GrainNoise]::Dual = $false
     $vals = [GrainNoise]::MeasureFrames($exe, ('-c y4m "' + $vpyPath + '" -'))
     $dClamp = [math]::Min(3, [math]::Max(0, $KnlD))
-    $calEnd = $CalLen - $dClamp
-    $per = $calEnd - $CalSkip
-    $nv = [int]($vals.Count / 2)
+    $per = ($CalLen - $dClamp) - $CalSkip
+    $nv = $vals.Count
     if ($nv -eq 0 -or ($nv % ($CalGrid.Count * $per)) -ne 0) {
-        throw ('vspipe gave {0} frames for the calibration. {1}' -f $nv, (Clean-Text ([GrainNoise]::LastMessage)))
+        throw ('vspipe gave {0} frames for the grain measurement. {1}' -f $nv, (Clean-Text ([GrainNoise]::LastMessage)))
     }
-    $fine = New-Object double[] $nv
-    $clump = New-Object double[] $nv
-    for ($i = 0; $i -lt $nv; $i++) { $fine[$i] = $vals[2 * $i]; $clump[$i] = $vals[2 * $i + 1] }
+    $all = [double[]]$vals
     $chunks = [int]($nv / ($CalGrid.Count * $per))
-    $curveF = New-Object double[] $CalGrid.Count
-    $curveC = New-Object double[] $CalGrid.Count
+    $curve = New-Object double[] $CalGrid.Count
     for ($gi = 0; $gi -lt $CalGrid.Count; $gi++) {
-        $curveF[$gi] = Get-MeanValid $fine ($gi * $chunks * $per) ($chunks * $per)
-        $curveC[$gi] = Get-MeanValid $clump ($gi * $chunks * $per) ($chunks * $per)
-        if ($curveF[$gi] -le 0 -or $curveC[$gi] -le 0) { throw 'The calibration chunks are too flat or dark to measure.' }
-        # The curves can only go down as the strength goes up; this irons out measuring noise
-        if ($gi -gt 0 -and $curveF[$gi] -gt $curveF[$gi - 1]) { $curveF[$gi] = $curveF[$gi - 1] }
-        if ($gi -gt 0 -and $curveC[$gi] -gt $curveC[$gi - 1]) { $curveC[$gi] = $curveC[$gi - 1] }
+        $curve[$gi] = Get-MeanValid $all ($gi * $chunks * $per) ($chunks * $per)
+        if ($curve[$gi] -le 0) { throw 'The chunks are too flat or dark to measure.' }
+        # the curve can only go down as the strength goes up; this irons out measuring noise
+        if ($gi -gt 0 -and $curve[$gi] -gt $curve[$gi - 1]) { $curve[$gi] = $curve[$gi - 1] }
     }
 
-    # 2. hqdn3d at each level on the same chunks [ffmpeg, CPU]
-    $targetF = New-Object double[] 6
-    $targetC = New-Object double[] 6
-    $inArgs = ''
-    $fc = ''
-    $cat = ''
-    for ($c = 0; $c -lt $pts.Count; $c++) {
-        $ss = ($pts[$c] / $fpsV).ToString('0.######', $inv)
-        $inArgs += ('-ss {0} -i "{1}" ' -f $ss, $Source)
-        $fc += ('[{0}:v:0]trim=end_frame={1},setpts=PTS-STARTPTS[c{0}];' -f $c, $CalLen)
-        $cat += ('[c{0}]' -f $c)
-    }
-    for ($L = 1; $L -le 5; $L++) {
-        Say ('  Calibrating: hqdn3d level {0} for comparison...' -f $L)
-        $graph = $fc + $cat + ('concat=n={0}:v=1:a=0,{1},hqdn3d={2},extractplanes=y[o]' -f $pts.Count, $PreFilter, (Get-HqString $L))
-        $argLine = '-hide_banner -nostdin -v error ' + $inArgs + '-filter_complex "' + $graph + '" -map "[o]" -pix_fmt gray10le -strict -1 -f yuv4mpegpipe -'
-        $hv = [GrainNoise]::MeasureFrames($ffmpegPath, $argLine)
-        $hn = [int]($hv.Count / 2)
-        if ($hn -eq 0) { throw ('ffmpeg failed on hqdn3d level {0}: {1}' -f $L, (Clean-Text ([GrainNoise]::LastMessage))) }
-        $hf = New-Object double[] $hn
-        $hc = New-Object double[] $hn
-        for ($i = 0; $i -lt $hn; $i++) { $hf[$i] = $hv[2 * $i]; $hc[$i] = $hv[2 * $i + 1] }
-        $targetF[$L] = Get-ChunkMean $hf $pts.Count $CalLen $CalSkip $calEnd
-        $targetC[$L] = Get-ChunkMean $hc $pts.Count $CalLen $CalSkip $calEnd
-        if ($targetF[$L] -le 0 -or $targetC[$L] -le 0) { throw 'The hqdn3d comparison could not be measured.' }
-    }
-    [GrainNoise]::Dual = $false
-
-    # 3. match every level: KNLMeansCL must leave no more fine grain AND no more grain clumps than hqdn3d,
-    #    so each level takes the stronger of the two matches
-    $hs = New-Object double[] 5
-    $capped = 0
-    $byClump = 0
-    for ($L = 1; $L -le 5; $L++) {
-        $rf = Solve-Strength $CalGrid $curveF $targetF[$L]
-        $rc = Solve-Strength $CalGrid $curveC $targetC[$L]
-        $hs[$L - 1] = [math]::Max([double]$rf[0], [double]$rc[0])
-        if ([double]$rc[0] -gt [double]$rf[0]) { $byClump++ }
-        if ($rf[1] -or $rc[1]) { $capped++ }
-        if ($L -gt 1 -and $hs[$L - 1] -lt $hs[$L - 2]) { $hs[$L - 1] = $hs[$L - 2] }
+    # 2. what the strongest setting leaves is picture, not grain [the floor]; the rest of the measure is grain
+    $floor = $curve[$CalGrid.Count - 1]
+    $src = $curve[0]
+    $grain = [math]::Sqrt([math]::Max(0.0, $src * $src - $floor * $floor))
+    $clean = ($grain -lt 0.15)
+    $g = [math]::Max(0.15, $grain)
+    $left = [math]::Sqrt(1.0 - $RemoveShare)
+    $target = [math]::Sqrt($floor * $floor + $left * $left * $g * $g)
+    $sol = Solve-Strength $CalGrid $curve $target
+    $k = [double]$sol[0] / $g
+    $pairs = New-Object System.Collections.Generic.List[string]
+    $prevR = 1.0
+    for ($gi = 1; $gi -lt $CalGrid.Count; $gi++) {
+        $r = [math]::Sqrt([math]::Max(0.0, $curve[$gi] * $curve[$gi] - $floor * $floor)) / $g
+        if ($r -gt $prevR) { $r = $prevR }
+        $prevR = $r
+        $pairs.Add((($CalGrid[$gi] / $g).ToString('0.####', $inv) + ':' + $r.ToString('0.####', $inv)))
     }
     $sw.Stop()
-    $hText = (@($hs | ForEach-Object { $_.ToString('0.###', $inv) }) -join ',')
-    $tF = (@(1..5 | ForEach-Object { $targetF[$_].ToString('0.00', $inv) }) -join '/')
-    $tC = (@(1..5 | ForEach-Object { $targetC[$_].ToString('0.00', $inv) }) -join '/')
-    $info = ('source grain {0} fine / {1} clumps; hqdn3d leaves {2} fine and {3} clumps; matched with h {4} [{5} of 5 set by the clumps] on {6} chunks in {7} s' -f $curveF[0].ToString('0.00', $inv), $curveC[0].ToString('0.00', $inv), $tF, $tC, ($hText.Replace(',', '/')), $byClump, $chunks, [math]::Round($sw.Elapsed.TotalSeconds))
-    if ($capped -gt 0) { $info += (' [{0} of the levels needed the strongest setting tried]' -f $capped) }
-    $curve = $curveF
-    $lines = @(('key=' + $key), ('h=' + $hText), ('info=' + $info), ('curve_fine=' + ((@($curveF | ForEach-Object { $_.ToString('0.000', $inv) })) -join ',')), ('curve_clumps=' + ((@($curveC | ForEach-Object { $_.ToString('0.000', $inv) })) -join ',')))
+    $info = ('film grain {0} over a picture floor of {1} [10-bit]; {2}% of the grain energy goes at h {3} [{4} per unit of grain]; {5}; {6} chunks in {7} s' -f $grain.ToString('0.00', $inv), $floor.ToString('0.00', $inv), [math]::Round(100 * $RemoveShare), ([double]$sol[0]).ToString('0.00', $inv), $k.ToString('0.000', $inv), $cText, $chunks, [math]::Round($sw.Elapsed.TotalSeconds))
+    if ($clean) { $info += ' [almost no grain: most scenes get no denoise]' }
+    if ($sol[1]) { $info += ' [needed the strongest setting tried]' }
+    $cv = $c400
+    if ($cv -le 0) { $cv = 2.0 }
+    $lines = @(('key=' + $key), ('k=' + $k.ToString('0.######', $inv)), ('floor=' + $floor.ToString('0.####', $inv)), ('curve=' + ($pairs -join ';')), ('c400=' + $cv.ToString('0.0000', $inv)), ('info=' + $info))
     [System.IO.File]::WriteAllLines($cache, [string[]]$lines)
-    $out = @($hs | ForEach-Object { ($_ * $scale).ToString('0.###', $inv) })
-    $sc = ''
-    if ([math]::Abs($scale - 1.0) -gt 0.001) { $sc = (' [x{0} from the profile]' -f $scale.ToString('0.##', $inv)) }
-    Write-Output ('OK|{0}|{1}{2}' -f ($out -join ','), $info, $sc)
+    Write-Output ('OK|{0}' -f $info)
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -2679,10 +3000,11 @@ function Invoke-Calibrate {
 # ---------------------------------------------------------------------------------------------
 # "a | b" through cmd.exe, exactly like the encode pipes vspipe into SVT-AV1. A pipe opened by .NET
 # would start with a UTF-8 byte order mark after chcp 65001, which breaks the y4m stream. Returns stderr.
-function Invoke-CmdPipe([string]$line) {
+function Invoke-CmdPipe([string]$line, [string]$cwd = '') {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $env:ComSpec
     $psi.Arguments = '/d /s /c "' + $line + '"'
+    if ($cwd -ne '') { $psi.WorkingDirectory = $cwd }
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -2708,19 +3030,35 @@ function Invoke-Quality {
     $vsExe = ''
     if ($Vpy -ne '' -and (Test-Path -LiteralPath $Vpy)) { $vsExe = Resolve-Vspipe $Vspipe }
     $threads = [math]::Max(2, [Environment]::ProcessorCount)
-    $metric = 'ssim'
-    if ($kind -eq 'VMAF') {
-        $model = ''
-        if ($OutW -ge 2560) { $model = 'model=version=vmaf_4k_v0.6.1:' }
-        $metric = ('libvmaf={0}n_subsample=3:n_threads={1}' -f $model, $threads)
+    # 1.1: CAMBI [banding] comes from the same libvmaf run, on the picture without film grain, which is
+    # what players that skip grain [many hardware decoders] show. full_ref also scores the source, so
+    # banding that was already on the disc is not blamed on the encode. If CAMBI ever breaks the run,
+    # it is switched off and the probe is scored again with VMAF alone.
+    # cambiMode: 2 = encode and source, 1 = encode only, 0 = off. Each failure steps it down once.
+    $cambiMode = 0
+    if ($kind -eq 'VMAF') { $cambiMode = 2 }
+    $model = ''
+    if ($OutW -ge 2560) { $model = 'model=version=vmaf_4k_v0.6.1:' }
+    $metricFor = {
+        param([int]$num)
+        if ($kind -ne 'VMAF') { return 'ssim' }
+        $m = ('libvmaf={0}n_subsample=3:n_threads={1}' -f $model, $threads)
+        if ($cambiMode -eq 2) { $m += (":feature='name=cambi\:full_ref=true':log_fmt=json:log_path=q_{0}.json" -f $num) }
+        elseif ($cambiMode -eq 1) { $m += (':feature=name=cambi:log_fmt=json:log_path=q_{0}.json' -f $num) }
+        return $m
     }
     $scores = New-Object System.Collections.Generic.List[double]
+    $bands = New-Object System.Collections.Generic.List[double]
+    $bandWorst = -1.0; $bandWorstAt = 0; $bandWorstSrc = -1.0
     for ($i = 0; $i -lt $lines.Count; $i++) {
         $n = $i + 1
         $ivf = Join-Path $ProbeDir ('p_' + $n + '.ivf')
-        if (-not (Test-Path -LiteralPath $ivf) -or (Get-Item -LiteralPath $ivf).Length -le 0) { continue }
+        # a probe with only its 32-byte header has no video to score [it was already reported as failed]
+        if (-not (Test-Path -LiteralPath $ivf) -or (Get-Item -LiteralPath $ivf).Length -le 1024) { continue }
         $f = $lines[$i].Trim() -split '\s+'
         $sec = (To-Num $f[0])
+        :again while ($true) {
+        $metric = & $metricFor $n
         $dist = '[0:v]setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p10le[d];'
         $err = ''
         if ($vsExe -ne '') {
@@ -2730,12 +3068,12 @@ function Invoke-Quality {
             $graph = $dist + '[1:v]setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p10le[r];[d][r]' + $metric
             $a = ('-c y4m -s {0} -e {1} -a raw=1 "{2}" -' -f $f0, $f1, $Vpy)
             $b = '-hide_banner -nostats -export_side_data film_grain -i "' + $ivf + '" -f yuv4mpegpipe -i - -lavfi "' + $graph + '" -f null -'
-            $err = Invoke-CmdPipe ('"' + $vsExe + '" ' + $a + ' | "' + $ffmpegPath + '" ' + $b)
+            $err = Invoke-CmdPipe ('"' + $vsExe + '" ' + $a + ' | "' + $ffmpegPath + '" ' + $b) $ProbeDir
         }
         else {
             $ss = $sec.ToString('0.###', $inv)
             $graph = $dist + '[1:v:0]' + $PreFilter + ',setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p10le[r];[d][r]' + $metric
-            $r = Invoke-Native $ffmpegPath @('-hide_banner', '-nostdin', '-nostats', '-export_side_data', 'film_grain', '-i', $ivf, '-ss', $ss, '-t', '15', '-i', $Source, '-lavfi', $graph, '-f', 'null', '-')
+            $r = Invoke-Native $ffmpegPath @('-hide_banner', '-nostdin', '-nostats', '-export_side_data', 'film_grain', '-i', $ivf, '-ss', $ss, '-t', '15', '-i', $Source, '-lavfi', $graph, '-f', 'null', '-') $ProbeDir
             $err = $r.Err
         }
         $v = -1.0
@@ -2747,6 +3085,14 @@ function Invoke-Quality {
             $m = [regex]::Match($err, 'SSIM[^\r\n]*All:([0-9.]+)')
             if ($m.Success) { $v = [double]::Parse($m.Groups[1].Value, $inv) }
         }
+        if ($v -lt 0 -and $cambiMode -gt 0) {
+            # the CAMBI part failed: try the simpler form, then VMAF alone [VMAF is never lost to CAMBI]
+            $cambiMode--
+            if ($cambiMode -eq 0) { Say '    [NOTE] The banding score [CAMBI] did not work with this ffmpeg; scoring with VMAF only.' }
+            continue again
+        }
+        break again
+        }
         if ($v -lt 0) {
             $tail = Clean-Text $err
             if ($tail.Length -gt 300) { $tail = $tail.Substring($tail.Length - 300) }
@@ -2754,7 +3100,20 @@ function Invoke-Quality {
             continue
         }
         $scores.Add($v)
-        if ($kind -eq 'VMAF') { Say ('    Probe {0}: VMAF {1}' -f $n, $v.ToString('0.0', $inv)) }
+        $bandText = ''
+        if ($cambiMode -gt 0) {
+            $b = Read-CambiLog (Join-Path $ProbeDir ('q_' + $n + '.json'))
+            if ($null -ne $b) {
+                $bands.Add($b.Enc)
+                $bandText = ', banding ' + $b.Enc.ToString('0.0', $inv)
+                if ($b.Src -ge 0) { $bandText += ' [source ' + $b.Src.ToString('0.0', $inv) + ']' }
+                if ($b.Enc -gt $bandWorst) { $bandWorst = $b.Enc; $bandWorstAt = $n; $bandWorstSrc = $b.Src }
+                $added = $b.Enc
+                if ($b.Src -ge 0) { $added = $b.Enc - $b.Src }
+                if ($b.Enc -ge $CambiWarn -and $added -ge 2.0) { $bandText += '  <- visible banding likely where players skip film grain' }
+            }
+        }
+        if ($kind -eq 'VMAF') { Say ('    Probe {0}: VMAF {1}{2}' -f $n, $v.ToString('0.0', $inv), $bandText) }
         else { Say ('    Probe {0}: SSIM {1}' -f $n, $v.ToString('0.0000', $inv)) }
     }
     if ($scores.Count -eq 0) { Write-Output 'FAIL|no probe could be scored'; return }
@@ -2764,7 +3123,30 @@ function Invoke-Quality {
     $mean = $mean / $scores.Count
     $fmt = '0.0'
     if ($kind -ne 'VMAF') { $fmt = '0.0000' }
-    Write-Output ('OK|{0}|{1}|{2}|{3}' -f $kind, $mean.ToString($fmt, $inv), $worst.ToString($fmt, $inv), $scores.Count)
+    $bMean = '-'; $bWorst = '-'; $bAt = '-'; $bSrc = '-'
+    if ($bands.Count -gt 0) {
+        $t = 0.0; foreach ($x in $bands) { $t += $x }
+        $bMean = ($t / $bands.Count).ToString('0.0', $inv)
+        $bWorst = $bandWorst.ToString('0.0', $inv)
+        $bAt = [string]$bandWorstAt
+        if ($bandWorstSrc -ge 0) { $bSrc = $bandWorstSrc.ToString('0.0', $inv) }
+    }
+    Write-Output ('OK|{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}' -f $kind, $mean.ToString($fmt, $inv), $worst.ToString($fmt, $inv), $scores.Count, $bMean, $bWorst, $bAt, $bSrc)
+}
+
+# CAMBI from a libvmaf JSON log: the encode's mean, and the source's when full_ref worked [-1 when not].
+$CambiWarn = 5.0
+function Read-CambiLog([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try {
+        $j = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $pm = $j.pooled_metrics
+        if ($null -eq $pm -or $null -eq $pm.cambi) { return $null }
+        $src = -1.0
+        if ($null -ne $pm.cambi_source) { $src = [double]$pm.cambi_source.mean }
+        return [pscustomobject]@{ Enc = [double]$pm.cambi.mean; Src = $src }
+    }
+    catch { return $null }
 }
 
 function Resolve-Vspipe([string]$v) {
@@ -2981,6 +3363,20 @@ function Get-SvtVersion([string]$exe) {
 
 function Test-Newer([string]$a, [string]$b) {
     try { return ([version]$b -gt [version]$a) } catch { return $false }
+}
+
+# The app's own version. Test builds carry a suffix [1.1.0-rc1]: 1.1.0 counts as newer than 1.1.0-rc1.
+function Test-AppNewer([string]$a, [string]$b) {
+    try {
+        $ma = [regex]::Match($a, '^(\d+\.\d+\.\d+)(-\S+)?')
+        $mb = [regex]::Match($b, '^(\d+\.\d+\.\d+)(-\S+)?')
+        if (-not $ma.Success -or -not $mb.Success) { return $false }
+        $va = [version]$ma.Groups[1].Value; $vb = [version]$mb.Groups[1].Value
+        if ($vb -gt $va) { return $true }
+        if ($vb -eq $va -and $ma.Groups[2].Success -and -not $mb.Groups[2].Success) { return $true }
+        return $false
+    }
+    catch { return $false }
 }
 
 # A two second encode through the given SVT-AV1 build: proves the exe and its dlls work before it is used
@@ -3289,7 +3685,7 @@ function Get-WebJson([string]$url) {
 function Expand-Zip([string]$zip, [string]$dest) {
     if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
-    if ($null -ne $G -and $null -ne $G.U_txtBusy) { $G.U_txtBusy.Text = 'Unpacking ' + [System.IO.Path]::GetFileName($zip) + ' ...' }
+    if ($null -ne $G -and $null -ne $G.U_txtBusy) { $G.U_txtBusy.Text = (T 'Unpacking') + ' ' + [System.IO.Path]::GetFileName($zip) + ' ...' }
     $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
     if (Test-Path -LiteralPath $tar) {
         $p = Start-Process -FilePath $tar -ArgumentList ('-xf "' + $zip + '" -C "' + $dest + '"') -WindowStyle Hidden -PassThru
@@ -3849,7 +4245,7 @@ function Show-Setup {
         })
     $G.U_btnCheckUpd.Add_Click({
             Set-SetupBusy $true
-            $G.U_txtBusy.Text = 'Checking for updates...'
+            $G.U_txtBusy.Text = (T 'Checking for updates...')
             $u = Get-Updates
             Set-SetupBusy $false
             if ($u.Count -eq 0) { Setup-Log 'Everything is up to date.' } else { Setup-Log ('Updates available: ' + ($u -join ', ') + '. Press Download / update or Build latest for each.') }
@@ -3905,7 +4301,7 @@ $WfNames = @(
 )
 $WfShort = @('', '1080p Movie', '1080p TV', '4K to 1080p', '4K HDR to SDR', 'Anime', '4K SDR', '4K HDR10')
 $GrainStatic = @('None  [digital clean, no grain table]', 'ISO 200  [clean digital sensor noise]', 'ISO 400  [standard 35mm]', 'ISO 800  [gritty 16mm, high noise]')
-$GrainAdaptive = @('Light  [modern digital, baseline level 2]', 'Medium  [typical 35mm, baseline level 3]', 'Heavy  [16mm or old film, baseline level 4]')
+$GrainAdaptive = @('Light  [modern digital]', 'Medium  [typical 35mm]', 'Heavy  [16mm or old film]')
 $CpuValues = @('max', 'normal', 'low')
 $CpuNames = @('Max  [AboveNormal, EcoQoS off, all cores]', 'Normal  [EcoQoS off]', 'Low  [BelowNormal, PC stays smooth]')
 $DoneValues = @('none', 'sleep', 'shutdown')
@@ -4371,14 +4767,14 @@ $GuiXaml = @'
             <ListView x:Name="lvQueue" SelectionMode="Extended" Background="Transparent" BorderThickness="0" Foreground="#D6DAE1">
               <ListView.View>
                 <GridView>
-                  <GridViewColumn Header="FILE" Width="230" DisplayMemberBinding="{Binding Name}"/>
+                  <GridViewColumn Header="FILE" Width="200" DisplayMemberBinding="{Binding Name}"/>
                   <GridViewColumn Header="WORKFLOW" Width="96" DisplayMemberBinding="{Binding WfText}"/>
                   <GridViewColumn Header="GRAIN" Width="122" DisplayMemberBinding="{Binding GrainText}"/>
                   <GridViewColumn Header="ENCODER" Width="76" DisplayMemberBinding="{Binding EncText}"/>
                   <GridViewColumn Header="CRF" Width="44" DisplayMemberBinding="{Binding CrfText}"/>
                   <GridViewColumn Header="DENOISE" Width="76" DisplayMemberBinding="{Binding DnText}"/>
                   <GridViewColumn Header="AUDIO" Width="66" DisplayMemberBinding="{Binding AudioText}"/>
-                  <GridViewColumn Header="QUALITY" Width="92" DisplayMemberBinding="{Binding Quality}"/>
+                  <GridViewColumn Header="QUALITY" Width="150" DisplayMemberBinding="{Binding Quality}"/>
                   <GridViewColumn Header="STATUS" Width="120" DisplayMemberBinding="{Binding Status}"/>
                 </GridView>
               </ListView.View>
@@ -4472,8 +4868,12 @@ $GuiXaml = @'
                       <ComboBox x:Name="cbGrainIso" ToolTip="Strength of the grain put back. Auto follows the amount [200, 400 or 800]. With the adaptive plan this is the ISO at the film's typical grain; scenes go up or down from it."/>
                     </StackPanel>
                     <StackPanel Width="230" Margin="0,0,12,0">
+                      <TextBlock Style="{StaticResource Head}" Text="GRAIN STRENGTH"/>
+                      <ComboBox x:Name="cbGrainStr" ToolTip="How much of the grain the denoiser removed is put back as film grain synthesis. 100% puts back as much as was removed [measured per scene]. Players that skip film grain show none either way."/>
+                    </StackPanel>
+                    <StackPanel Width="230" Margin="0,0,12,0">
                       <TextBlock Style="{StaticResource Head}" Text="DENOISER"/>
-                      <ComboBox x:Name="cbDenoiser"/>
+                      <ComboBox x:Name="cbDenoiser" ToolTip="KNLMeansCL runs on the GPU through VapourSynth. Workflow 4 [HDR to SDR tonemap] uses hqdn3d inside ffmpeg."/>
                     </StackPanel>
                   </WrapPanel>
                   <TextBlock x:Name="txtPlan" TextWrapping="Wrap" Foreground="#8A919C" Margin="0,6,0,0"/>
@@ -4482,10 +4882,28 @@ $GuiXaml = @'
                     <TextBlock Style="{StaticResource Head}" Text="GPU DENOISE  [KNLMeansCL]"/>
                     <WrapPanel>
                       <StackPanel Width="230" Margin="0,0,12,0">
-                        <ComboBox x:Name="cbKnlmScale" ToolTip="Multiplies the measured [or fixed] strengths. Lower keeps more of the film's own grain and texture; higher removes more and makes smaller files."/>
+                        <ComboBox x:Name="cbKnlmScale" ToolTip="Multiplies the denoise strength. Lower keeps more of the film's own grain and texture; higher removes more and makes smaller files. With a measured plan, press Analyse plan again after changing it."/>
                       </StackPanel>
-                      <CheckBox x:Name="chkKnlmAuto" Content="Measure it on each film  [calibration]" VerticalAlignment="Center" Margin="0,4,0,4"
-                                ToolTip="Before the encode, KNLMeansCL is tuned on this film so every denoise level removes as much grain as the hqdn3d levels do. Off: fixed strengths 0.70 to 2.20 [or the profile's own list]."/>
+                      <CheckBox x:Name="chkKnlmAuto" Content="Measure the film's grain  [each scene gets its own strength]" VerticalAlignment="Center" Margin="0,4,12,4"
+                                ToolTip="Before the plan is made, the film's grain is measured on the GPU [once per film, then cached]. Every scene then gets the strength that removes about 80% of its grain, and the grain put back is what was removed. Off: the film-relative plan of 1.0 [levels around the film's typical grain]."/>
+                      <CheckBox x:Name="chkSkin" Content="Protect skin  [gentler on faces]" VerticalAlignment="Center" Margin="0,4,12,4"
+                                ToolTip="Skin-coloured areas [every skin tone] keep part of the source, so faces keep their pores and texture. Only skin is treated differently; the rest of the frame is denoised as usual."/>
+                      <CheckBox x:Name="chkProtect" Content="Protect detail  [edges and texture]" VerticalAlignment="Center" Margin="0,4,0,4"
+                                ToolTip="Edges and textured areas [hair, beards, fabric, eyes] keep up to half of the source, so the denoise works mostly on flat areas like skies, walls and skin. Costs a little CPU."/>
+                    </WrapPanel>
+                    <WrapPanel Margin="0,6,0,0">
+                      <StackPanel Width="230" Margin="0,0,12,0">
+                        <TextBlock Style="{StaticResource Head}" Text="FRAMES COMPARED  [d]"/>
+                        <ComboBox x:Name="cbKnlmD" ToolTip="How many frames before and after each frame KNLMeansCL looks at. More frames separate grain from detail better and use more GPU; on a strong GPU this usually costs no speed, because the CPU encoder is the slower part."/>
+                      </StackPanel>
+                      <StackPanel Width="230" Margin="0,0,12,0">
+                        <TextBlock Style="{StaticResource Head}" Text="SEARCH AREA  [a]"/>
+                        <ComboBox x:Name="cbKnlmA" ToolTip="How far around each pixel KNLMeansCL looks for similar areas. Wider finds more matches and uses more GPU. A change can make each denoise level a little stronger or gentler, so check the preview."/>
+                      </StackPanel>
+                      <StackPanel Width="230" Margin="0,0,12,0">
+                        <TextBlock Style="{StaticResource Head}" Text="GRAIN REMOVED"/>
+                        <ComboBox x:Name="cbKnlmRemove" ToolTip="How much of each scene's grain the measured plan removes [its energy]; the rest stays as real grain and the removed part comes back as film grain synthesis. Less keeps more real texture and makes bigger files. Press Analyse plan again after changing it."/>
+                      </StackPanel>
                     </WrapPanel>
                   </StackPanel>
                   <Button x:Name="btnResetGrain" Content="Reset this tab to the profile" HorizontalAlignment="Left" Margin="0,10,0,0"
@@ -4724,6 +5142,8 @@ $GuiXaml = @'
           <CheckBox x:Name="chkApprove" Content="Pause after the preview so I can approve it" VerticalAlignment="Center" IsChecked="True" Margin="0,4,0,4"/>
         </WrapPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="btnPause" Content="Pause" IsEnabled="False" MinHeight="36" MinWidth="80"
+                  ToolTip="Freezes the encode and lets the PC rest; Resume continues exactly where it stopped. Do not close the window or restart the PC while paused."/>
           <Button x:Name="btnStop" Content="Stop after this file" IsEnabled="False" MinHeight="36"/>
           <Button x:Name="btnAbort" Style="{StaticResource DangerButton}" Content="Abort now" IsEnabled="False" MinHeight="36" MinWidth="100"
                   ToolTip="Stops the encoder at once. A finished video stream is kept for resume; a half-done one is lost."/>
@@ -4809,9 +5229,9 @@ $PlanXaml = @'
             <ComboBox x:Name="cbIso" Width="80" Margin="0,0,14,0"/>
             <Button x:Name="btnApply" Style="{StaticResource AccentButton}" Content="Apply" Margin="0"/>
           </StackPanel>
-          <CheckBox x:Name="chkIsoFollow" Content="ISO follows the level [1 = 100, 2 = 200, 3 = 400, 4 = 800, 5 = 1600]" IsChecked="True" Margin="0,8,0,0"/>
+          <CheckBox x:Name="chkIsoFollow" Content="Grain follows the level  [a stronger level removes more grain, so more is put back]" IsChecked="True" Margin="0,8,0,0"/>
           <TextBlock TextWrapping="Wrap" Foreground="#8A919C" Margin="0,10,0,0"
-                     Text="Keys in the list: 1-5 set the level, Ctrl+A selects all. Level 1 is the lightest denoise, 5 the strongest. The ISO tier picks the grain table that is put back on top."/>
+                     Text="Keys in the list: 0-9 set the level, Ctrl+A selects all. Level 0 is no denoise, 1 the lightest, 9 the strongest. The ISO picks the grain table that is put back on top [at 100%; the item's grain amount scales it]."/>
           <WrapPanel Margin="0,14,0,0">
             <Button x:Name="btnPlus" Content="All one level stronger" Margin="0,0,8,8"/>
             <Button x:Name="btnMinus" Content="All one level lighter" Margin="0,0,8,8"/>
@@ -5107,6 +5527,26 @@ function Get-ProfileCrf($p, [int]$wf) {
     return [int](To-Num $v)
 }
 
+# 1.1: a profile can set its own preset for the 4K workflows [6 and 7]; blank = the same as preset.
+function Get-ProfilePreset($p, [int]$wf) {
+    $v = ([string]$p['preset']).Trim()
+    if (($wf -eq 6 -or $wf -eq 7) -and ([string]$p['preset_4k']).Trim() -ne '') { $v = ([string]$p['preset_4k']).Trim() }
+    return $v
+}
+
+# 1.1 grain amount: percent of the removed grain put back. 1.1 kept a multiplier [1 to 8] in the same key.
+$GrainStrengths = @('80', '100', '120', '150')
+function Normalize-GrainStr($v) {
+    $d = To-Num $v
+    if ($d -lt 25 -or $d -gt 300) { return '100' }
+    return ([math]::Round($d)).ToString($inv)
+}
+
+# 1.1: is this item's plan measured from the film's grain?
+function Test-Measured($it) {
+    return ($it.Mode -eq 2 -and $it.Denoiser -eq 'knlm' -and $it.KnlmAuto -eq '1' -and $it.Workflow -ne 4 -and $it.Workflow -ne 5 -and $G.HasVs)
+}
+
 function Apply-ProfileToItem($it, $p) {
     $it.Profile = $p['name']
     $it.Mode = [int](To-Num $p['mode'])
@@ -5115,7 +5555,7 @@ function Apply-ProfileToItem($it, $p) {
     $it.Denoiser = [string]$p['denoiser']
     $it.Encoder = [string]$p['encoder']
     $it.Crop = Get-AppDefault $p 'crop' 'DEF_CROP' 'auto'
-    $it.Preset = ([string]$p['preset']).Trim()
+    $it.Preset = Get-ProfilePreset $p $it.Workflow
     $it.Keyint = ([string]$p['keyint']).Trim()
     $it.SvtParams = ([string]$p['svt_params']).Trim()
     $it.Resize = ([string]$p['resize']).Trim()
@@ -5123,9 +5563,15 @@ function Apply-ProfileToItem($it, $p) {
     $it.VBoost = ([string]$p['vboost']).Trim()
     $it.FilmGrain = ([string]$p['film_grain']).Trim()
     $it.GrainIso = ([string]$p['grain_iso']).Trim()
+    $it.GrainStr = ([string]$p['grain_strength']).Trim()
     $it.SceneKf = ([string]$p['scene_kf']).Trim()
     if ([string]$p['knlm_h'] -eq 'auto') { $it.KnlmAuto = '1' } else { $it.KnlmAuto = '0' }
     $it.KnlmScale = To-Num $p['knlm_scale']
+    $it.KnlmD = ([string]$p['knlm_d']).Trim()
+    $it.KnlmA = ([string]$p['knlm_a']).Trim()
+    $it.KnlmProtect = ([string]$p['knlm_protect']).Trim()
+    $it.KnlmRemove = ([string]$p['knlm_remove']).Trim()
+    $it.KnlmSkin = ([string]$p['knlm_skin']).Trim()
     if ((To-Num $p['luma_bias']) -ne 0 -or [string]$p['enable_qm'] -eq '1') { $it.DarkTune = '1' } else { $it.DarkTune = '0' }
     # file handling: the profile's value, or the app default from Settings when the profile leaves it blank
     $it.AudFormat = Get-AppDefault $p 'audio_format' 'DEF_AUDIO_FORMAT' 'opus'
@@ -5147,8 +5593,9 @@ function Normalize-Item($it) {
     if ($it.Workflow -eq 5) { $it.Mode = 1 }
     if ($it.Grain -lt 1 -or $it.Grain -gt 4) { $it.Grain = 3 }
     if ($it.Mode -eq 2 -and $it.Grain -eq 1) { $it.Grain = 2 }
-    if ($it.Denoiser -ne 'knlm' -and $it.Denoiser -ne 'none') { $it.Denoiser = 'hqdn3d' }
-    if ($it.Denoiser -eq 'knlm' -and -not $G.HasVs) { $it.Denoiser = 'hqdn3d' }
+    # 1.1: GPU-only denoising. hqdn3d from older profiles and queues becomes KNLMeansCL; without VapourSynth
+    # the encode stops with a clear reason instead of falling back [workflow 4 keeps hqdn3d inside the engine].
+    if ($it.Denoiser -ne 'none') { $it.Denoiser = 'knlm' }
     # the adaptive plan changes the denoise strength per scene, so it needs a denoiser
     if ($it.Denoiser -eq 'none') { $it.Mode = 1 }
     if ($it.Crf -lt 0 -or $it.Crf -gt 63) { $it.Crf = 30 }
@@ -5164,12 +5611,18 @@ function Normalize-Item($it) {
     if ($it.Resize -ne '1920' -and $it.Resize -ne '1280') { $it.Resize = '' }
     $gi = 0
     if (-not ([int]::TryParse([string]$it.GrainIso, [ref]$gi) -and $gi -ge 25 -and $gi -le 25600)) { $it.GrainIso = '' }
+    $it.GrainStr = Normalize-GrainStr $it.GrainStr
     if ([string]$it.SceneKf -ne '1') { $it.SceneKf = '0' }
     if ([string]$it.KnlmAuto -ne '0') { $it.KnlmAuto = '1' }
     if ([string]$it.DarkTune -ne '1') { $it.DarkTune = '0' }
     $ks = To-Num $it.KnlmScale
     if ($ks -lt 0.3 -or $ks -gt 3.0) { $ks = 1.0 }
     $it.KnlmScale = $ks
+    if (@('0', '1', '2', '3') -notcontains [string]$it.KnlmD) { $it.KnlmD = '1' }
+    if (@('1', '2', '3', '4') -notcontains [string]$it.KnlmA) { $it.KnlmA = '2' }
+    if ([string]$it.KnlmProtect -ne '0') { $it.KnlmProtect = '1' }
+    if (@('60', '70', '80', '90') -notcontains [string]$it.KnlmRemove) { $it.KnlmRemove = '80' }
+    if ([string]$it.KnlmSkin -ne '0') { $it.KnlmSkin = '1' }
     Update-ItemText $it
 }
 
@@ -5183,6 +5636,8 @@ function Update-ItemText($it) {
         $it.GrainText = 'Static ' + @('', 'none', 'ISO200', 'ISO400', 'ISO800')[$it.Grain]
         if ($it.GrainIso -ne '' -and $it.Grain -gt 1) { $it.GrainText = 'Static ISO' + $it.GrainIso }
     }
+    if ($it.Mode -eq 2 -and (Test-Measured $it)) { $it.GrainText = 'Adaptive measured' }
+    if ($it.Grain -ge 2 -and [string]$it.GrainStr -ne '100') { $it.GrainText += ' ' + $it.GrainStr + '%' }
     $it.EncText = (Get-EncoderDef $it.Encoder).Short
     if ($it.Crf -eq 0) { $it.CrfText = 'default' } else { $it.CrfText = [string]$it.Crf }
     if ($it.Workflow -eq 5 -or $it.Denoiser -eq 'none') { $it.DnText = 'none' }
@@ -5219,9 +5674,9 @@ function New-QueueItem([string]$path) {
     $it = New-Object PSObject -Property ([ordered]@{
             Path = $path; Name = [System.IO.Path]::GetFileName($path); Info = $info
             AudioTracks = $aud.Tracks; AudioIdx = [int]$aud.Pick; SubTracks = $subs; SubKeep = @(); SubDefault = -2
-            Profile = ''; Workflow = [int]$info.Suggest; Mode = 1; Grain = 3; Crf = 30; Denoiser = 'hqdn3d'
+            Profile = ''; Workflow = [int]$info.Suggest; Mode = 1; Grain = 3; Crf = 30; Denoiser = 'knlm'; GrainStr = '2.8'
             Encoder = 'mainline'; Crop = 'auto'; Preset = ''; Keyint = ''; SvtParams = ''; Resize = ''; Tune = ''; VBoost = ''; FilmGrain = ''; GrainIso = ''; SceneKf = '0'
-            KnlmAuto = '1'; KnlmScale = 1.0; DarkTune = '0'
+            KnlmAuto = '1'; KnlmScale = 1.0; KnlmD = '1'; KnlmA = '2'; KnlmProtect = '1'; KnlmRemove = '80'; KnlmSkin = '1'; DarkTune = '0'
             AudFormat = 'opus'; AudChannels = 'auto'; AudKbps = ''; AudNorm = '1'
             OutDir = ''; OutName = '{name}_AV1_{res}_{grain}'; OutExists = 'number'; SrcInfo = ''
             Status = 'Ready'; WfText = ''; GrainText = ''; DnText = ''; AudioText = ''; Quality = ''; EncText = ''; CrfText = ''
@@ -5260,7 +5715,7 @@ function Add-Paths([string[]]$paths) {
         $dupe = $false
         foreach ($q in $G.Queue) { if ($q.Path -eq $f) { $dupe = $true } }
         if ($dupe) { continue }
-        $G.txtStage.Text = ('Reading file {0} of {1}: {2}' -f $k, $files.Count, [System.IO.Path]::GetFileName($f))
+        $G.txtStage.Text = ((T 'Reading file {0} of {1}: {2}') -f $k, $files.Count, [System.IO.Path]::GetFileName($f))
         Gui-Pump
         try {
             $it = New-QueueItem $f
@@ -5269,7 +5724,7 @@ function Add-Paths([string[]]$paths) {
         }
         catch { $problems.Add([System.IO.Path]::GetFileName($f) + '  [' + $_.Exception.Message + ']') }
     }
-    $G.txtStage.Text = 'Check the settings on the right, then press Start.'
+    $G.txtStage.Text = (T 'Check the settings on the right, then press Start.')
     Update-Empty
     if ($added.Count -gt 0) {
         $G.lvQueue.SelectedItems.Clear()
@@ -5281,7 +5736,7 @@ function Add-Paths([string[]]$paths) {
 # ---------------------------------------------------------------------------------------------
 # v1.0 stage 4: simple view, results, history, queue memory, diagnostics, About, app updates
 # ---------------------------------------------------------------------------------------------
-$AppVersion = '1.0.1'
+$AppVersion = '1.1.0'
 # The GitHub repository of this app, as owner/name [for example RAZBUMN/RazAV1].
 # When set, the window checks it once a day for a newer release.
 $AppRepo = 'RAZBUMN/RazAV1'
@@ -5319,7 +5774,7 @@ function Apply-ViewMode {
 # ---- tabs: which settings differ from the profile, and putting a tab back ----
 $SectionKeys = @{
     video = @('Encoder', 'Crf', 'Preset', 'Resize', 'Crop')
-    grain = @('Mode', 'Grain', 'GrainIso', 'Denoiser', 'KnlmAuto', 'KnlmScale')
+    grain = @('Mode', 'Grain', 'GrainIso', 'GrainStr', 'Denoiser', 'KnlmAuto', 'KnlmScale', 'KnlmD', 'KnlmA', 'KnlmProtect', 'KnlmRemove', 'KnlmSkin')
     adv   = @('Keyint', 'Tune', 'VBoost', 'FilmGrain', 'SceneKf', 'DarkTune', 'SvtParams')
     audio = @('AudFormat', 'AudChannels', 'AudKbps', 'AudNorm')
     output = @('OutDir', 'OutName', 'OutExists')
@@ -5362,34 +5817,35 @@ function Reset-Section([string]$sec) {
 
 function Get-ItemWarnings($it) {
     $w = @()
-    if ($it.Crf -gt 45) { $w += 'CRF above 45 gives visibly low quality.' }
+    if ($it.Crf -gt 45) { $w += (T 'CRF above 45 gives visibly low quality.') }
     $wf = [int]$it.Workflow
     $kind = [string]$it.Info.Kind
-    if ($kind -ne '' -and $kind -ne 'SDR' -and $wf -ne 4 -and $wf -ne 7) { $w += 'HDR source on an SDR workflow: colours will look washed out. Use 4K HDR to SDR or 4K HDR10.' }
-    if ($kind -eq 'SDR' -and ($wf -eq 4 -or $wf -eq 7)) { $w += 'This source is SDR; an HDR workflow does not fit it.' }
-    if ([int]$it.Info.W -gt 0 -and [int]$it.Info.W -le 1920 -and ($wf -eq 3 -or $wf -eq 4 -or $wf -eq 6 -or $wf -eq 7)) { $w += 'This source is not 4K; a 4K workflow does not fit it.' }
-    if ($it.GrainIso -ne '' -and $it.Mode -ne 2 -and $it.Grain -eq 1) { $w += 'Grain ISO has no effect while grain is set to none.' }
+    if ($kind -ne '' -and $kind -ne 'SDR' -and $wf -ne 4 -and $wf -ne 7) { $w += (T 'HDR source on an SDR workflow: colours will look washed out. Use 4K HDR to SDR or 4K HDR10.') }
+    if ($kind -eq 'SDR' -and ($wf -eq 4 -or $wf -eq 7)) { $w += (T 'This source is SDR; an HDR workflow does not fit it.') }
+    if ([int]$it.Info.W -gt 0 -and [int]$it.Info.W -le 1920 -and ($wf -eq 3 -or $wf -eq 4 -or $wf -eq 6 -or $wf -eq 7)) { $w += (T 'This source is not 4K; a 4K workflow does not fit it.') }
+    if ($it.GrainIso -ne '' -and $it.Mode -ne 2 -and $it.Grain -eq 1) { $w += (T 'Grain ISO has no effect while grain is set to none.') }
     $pp = Get-ProfileByName $it.Profile
-    if ($null -ne $pp -and [string]$pp['stock'] -eq '1' -and $it.Denoiser -ne 'none') { $w += 'Stock profile with a denoiser: no longer the plain encoder defaults.' }
+    if ($null -ne $pp -and [string]$pp['stock'] -eq '1' -and $it.Denoiser -ne 'none') { $w += (T 'Stock profile with a denoiser: no longer the plain encoder defaults.') }
     $pv = 0
-    if ([int]::TryParse([string]$it.Preset, [ref]$pv) -and $pv -lt 2) { $w += 'Presets below 2 are extremely slow: many hours for one film on most PCs.' }
+    if ([int]::TryParse([string]$it.Preset, [ref]$pv) -and $pv -lt 2) { $w += (T 'Presets below 2 are extremely slow: many hours for one film on most PCs.') }
+    if ($it.Denoiser -eq 'knlm' -and -not $G.HasVs -and $it.Workflow -ne 4 -and $it.Workflow -ne 5) { $w += (T 'GPU denoising needs VapourSynth [Setup and updates]; without it this file stops.') }
     if ($it.Encoder -ne 'mainline' -and (Get-EncoderExe $it.Encoder) -eq '') { $w += (Get-EncoderDef $it.Encoder).Name + ' is not installed yet [Setup and updates].' }
-    if ([string]$it.SvtParams -ne '' -and (Test-UnsafeParams $it.SvtParams)) { $w += 'The extra options contain characters the engine cannot pass on.' }
+    if ([string]$it.SvtParams -ne '' -and (Test-UnsafeParams $it.SvtParams)) { $w += (T 'The extra options contain characters the engine cannot pass on.') }
     return ($w -join '  ')
 }
 
 # ---- history [logs\history.tsv, one line per finished file] ----
 function Get-HistoryPath { return (Join-Path (Join-Path $G.Here 'logs') 'history.tsv') }
 
-function Add-History($it, [double]$outGB, [string]$took, [string]$quality, [string]$outPath) {
+function Add-History($it, [double]$outGB, [string]$took, [string]$quality, [string]$outPath, [string]$fps = '') {
     try {
         $hp = Get-HistoryPath
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $hp) | Out-Null
-        if (-not (Test-Path -LiteralPath $hp)) { [System.IO.File]::WriteAllText($hp, "date`tfile`tsource_gb`toutput_gb`tsaved_pct`ttime`tquality`tencoder`tprofile`toutput`r`n") }
+        if (-not (Test-Path -LiteralPath $hp)) { [System.IO.File]::WriteAllText($hp, "date`tfile`tsource_gb`toutput_gb`tsaved_pct`ttime`tquality`tencoder`tprofile`toutput`tfps`r`n") }
         $srcGB = [double]$it.SrcGB
         $pct = 0
         if ($srcGB -gt 0) { $pct = [math]::Round(100.0 * (1.0 - $outGB / $srcGB)) }
-        $line = @((Get-Date -Format 'yyyy-MM-dd HH:mm'), $it.Name, $srcGB.ToString('0.00', $inv), $outGB.ToString('0.00', $inv), [string]$pct, $took, $quality, (Get-EncoderDef $it.Encoder).Name, $it.Profile, $outPath) -join "`t"
+        $line = @((Get-Date -Format 'yyyy-MM-dd HH:mm'), $it.Name, $srcGB.ToString('0.00', $inv), $outGB.ToString('0.00', $inv), [string]$pct, $took, $quality, (Get-EncoderDef $it.Encoder).Name, $it.Profile, $outPath, $fps) -join "`t"
         [System.IO.File]::AppendAllText($hp, $line + "`r`n")
     }
     catch { Write-LogFile 'errors.log' ('history: ' + $_.Exception.Message) }
@@ -5404,9 +5860,11 @@ function Read-History {
         $f = $lines[$i].Split("`t")
         if ($f.Count -lt 10) { continue }
         $srcGB = To-Num $f[2]; $outGB = To-Num $f[3]
+        $fpsText = ''
+        if ($f.Count -ge 11 -and $f[10].Trim() -ne '') { $fpsText = $f[10].Trim() + ' fps' }
         $rows.Add((New-Object PSObject -Property ([ordered]@{
                         Date = $f[0]; File = $f[1]; SrcText = $srcGB.ToString('0.00', $inv) + ' GB'; OutText = $outGB.ToString('0.00', $inv) + ' GB'
-                        SavedText = $f[4] + ' %'; Time = $f[5]; Quality = $f[6]; Encoder = $f[7]; Profile = $f[8]; Output = $f[9]; SavedGB = ($srcGB - $outGB)
+                        SavedText = $f[4] + ' %'; Time = $f[5]; Quality = $f[6]; Encoder = $f[7]; Profile = $f[8]; Output = $f[9]; SavedGB = ($srcGB - $outGB); Speed = $fpsText
                     })))
     }
     return , $rows
@@ -5426,7 +5884,7 @@ function Get-TotalSaved {
 $HistoryXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="History" Width="1100" Height="640" MinWidth="760" MinHeight="400" WindowStartupLocation="CenterOwner"
+        Title="History" Width="1260" Height="640" MinWidth="760" MinHeight="400" WindowStartupLocation="CenterOwner"
         Background="#000000" Foreground="#D6DAE1" FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True">
   <Window.Resources>
 {{RES}}
@@ -5442,12 +5900,13 @@ $HistoryXaml = @'
         <ListView.View>
           <GridView>
             <GridViewColumn Header="DATE" Width="120" DisplayMemberBinding="{Binding Date}"/>
-            <GridViewColumn Header="FILE" Width="300" DisplayMemberBinding="{Binding File}"/>
+            <GridViewColumn Header="FILE" Width="280" DisplayMemberBinding="{Binding File}"/>
             <GridViewColumn Header="SOURCE" Width="80" DisplayMemberBinding="{Binding SrcText}"/>
             <GridViewColumn Header="AV1" Width="80" DisplayMemberBinding="{Binding OutText}"/>
             <GridViewColumn Header="SAVED" Width="64" DisplayMemberBinding="{Binding SavedText}"/>
             <GridViewColumn Header="TIME" Width="70" DisplayMemberBinding="{Binding Time}"/>
-            <GridViewColumn Header="QUALITY" Width="100" DisplayMemberBinding="{Binding Quality}"/>
+            <GridViewColumn Header="SPEED" Width="76" DisplayMemberBinding="{Binding Speed}"/>
+            <GridViewColumn Header="QUALITY" Width="190" DisplayMemberBinding="{Binding Quality}"/>
             <GridViewColumn Header="ENCODER" Width="120" DisplayMemberBinding="{Binding Encoder}"/>
             <GridViewColumn Header="PROFILE" Width="130" DisplayMemberBinding="{Binding Profile}"/>
           </GridView>
@@ -5486,7 +5945,7 @@ function Show-History {
 }
 
 # ---- queue memory [queue.json next to the program] ----
-$QueueKeys = @('Path', 'Profile', 'Workflow', 'Mode', 'Grain', 'Crf', 'Denoiser', 'Encoder', 'Crop', 'Preset', 'Keyint', 'SvtParams', 'Resize', 'Tune', 'VBoost', 'FilmGrain', 'GrainIso', 'SceneKf', 'KnlmAuto', 'KnlmScale', 'DarkTune', 'AudFormat', 'AudChannels', 'AudKbps', 'AudNorm', 'SubDefault', 'OutDir', 'OutName', 'OutExists', 'AudioIdx')
+$QueueKeys = @('Path', 'Profile', 'Workflow', 'Mode', 'Grain', 'Crf', 'Denoiser', 'Encoder', 'Crop', 'Preset', 'Keyint', 'SvtParams', 'Resize', 'Tune', 'VBoost', 'FilmGrain', 'GrainIso', 'GrainStr', 'SceneKf', 'KnlmAuto', 'KnlmScale', 'KnlmD', 'KnlmA', 'KnlmProtect', 'KnlmRemove', 'KnlmSkin', 'DarkTune', 'AudFormat', 'AudChannels', 'AudKbps', 'AudNorm', 'SubDefault', 'OutDir', 'OutName', 'OutExists', 'AudioIdx')
 
 function Save-Queue {
     try {
@@ -5513,7 +5972,7 @@ function Restore-Queue {
         $n = 0
         foreach ($o in $saved) {
             if (-not (Test-Path -LiteralPath ([string]$o.Path))) { continue }
-            $G.txtNow.Text = 'Restoring the queue from last time...'
+            $G.txtNow.Text = (T 'Restoring the queue from last time...')
             Gui-Pump
             $it = New-QueueItem ([string]$o.Path)
             foreach ($k in $QueueKeys) { if ($k -ne 'Path' -and $null -ne $o.$k) { $it.$k = $o.$k } }
@@ -5522,7 +5981,7 @@ function Restore-Queue {
             $G.Queue.Add($it)
             $n++
         }
-        if ($n -gt 0) { $G.txtNow.Text = ('Restored {0} file(s) from last time' -f $n) } else { $G.txtNow.Text = 'Idle' }
+        if ($n -gt 0) { $G.txtNow.Text = ((T 'Restored {0} file(s) from last time') -f $n) } else { $G.txtNow.Text = (T 'Idle') }
         Update-Empty
     }
     catch { Write-LogFile 'errors.log' ('queue restore: ' + $_.Exception.Message) }
@@ -5638,7 +6097,7 @@ function Get-AppUpdate {
     try {
         $rel = Get-WebJson ('https://api.github.com/repos/' + $AppRepo + '/releases/latest')
         $m = [regex]::Match([string]$rel.tag_name, '(\d+\.\d+\.\d+)')
-        if ($m.Success -and (Test-Newer $AppVersion $m.Groups[1].Value)) { return $m.Groups[1].Value }
+        if ($m.Success -and (Test-AppNewer $AppVersion $m.Groups[1].Value)) { return $m.Groups[1].Value }
     }
     catch { }
     return ''
@@ -5665,7 +6124,7 @@ function Update-App {
         $tmp = Join-Path $env:TEMP ('av1me_update_' + (Get-Random))
         New-Item -ItemType Directory -Force -Path $tmp | Out-Null
         $zip = Join-Path $tmp ([string]$asset.name)
-        $G.txtNow.Text = 'Downloading ' + $ver + ' ...'
+        $G.txtNow.Text = (T 'Downloading') + ' ' + $ver + ' ...'
         Gui-Pump
         $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
         $r = Invoke-Native $curl @('-sL', '--fail', '--max-time', '300', '-A', 'RazAV1', '-o', $zip, [string]$asset.browser_download_url)
@@ -5875,8 +6334,8 @@ function Get-CommandText($it) {
     if ([string]$p['sharpness'] -ne '' -and [string]$p['sharpness'] -ne '0') { $o += ('--sharpness ' + $p['sharpness']) }
     if ($it.SvtParams -ne '') { $o += $it.SvtParams }
     if ($it.Grain -ge 2) {
-        if ($it.Mode -eq 2) { $o += '--film-grain 1 --film-grain-denoise 0 --fgs-table "[timed table from the grain plan]"' }
-        else { $o += ('--film-grain 1 --film-grain-denoise 0 --fgs-table "[photon noise table, ' + (Get-OutTags $it)[1] + ' for the output size]"') }
+        if ($it.Mode -eq 2) { $o += ('--film-grain 1 --film-grain-denoise 0 --fgs-table "[timed table from the grain plan, ' + $it.GrainStr + '% of the removed grain]"') }
+        else { $o += ('--film-grain 1 --film-grain-denoise 0 --fgs-table "[photon noise table, ' + (Get-OutTags $it)[1] + ' at ' + $it.GrainStr + '% for the output size]"') }
     }
     elseif ([string]$it.FilmGrain -ne '' -and [string]$it.FilmGrain -ne '0') { $o += ('--film-grain ' + $it.FilmGrain) }
     if ($it.SceneKf -eq '1') { $o += '--force-key-frames [scene cut frames]' }
@@ -5890,10 +6349,13 @@ function Get-CommandText($it) {
     if ($it.Crop -ne 'off') { $crop = 'crop: found by scanning the whole film' }
     $dn = 'denoise: none'
     if ($it.Denoiser -eq 'knlm') {
-        if ($it.KnlmAuto -eq '1') { $dn = 'denoise: VapourSynth KNLMeansCL on the GPU, strengths measured on the film x' + ([double]$it.KnlmScale).ToString('0.0#', $inv) }
-        else { $dn = 'denoise: VapourSynth KNLMeansCL on the GPU, h ' + (Scale-HList (Get-KnlmFixed $p) ([double]$it.KnlmScale)) }
+        if (Test-Measured $it) { $dn = 'denoise: VapourSynth KNLMeansCL on the GPU, level per scene from its measured grain [' + $it.KnlmRemove + '% removed] x' + ([double]$it.KnlmScale).ToString('0.0#', $inv) }
+        else { $dn = 'denoise: VapourSynth KNLMeansCL on the GPU, levels 0-9 = h ' + (Get-LadderText ([double]$it.KnlmScale)) }
+        $dn += ', d=' + $it.KnlmD + ' a=' + $it.KnlmA
+        if ($it.KnlmProtect -eq '1') { $dn += ', detail protection' }
+        if ($it.KnlmSkin -eq '1') { $dn += ', skin protection' }
     }
-    elseif ($it.Denoiser -ne 'none') { $dn = 'denoise: ffmpeg hqdn3d [CPU], strength by grain level' }
+    if ($it.Workflow -eq 4 -and $it.Denoiser -ne 'none') { $dn = 'denoise: ffmpeg hqdn3d [CPU, the tonemap workflow], strength by grain level' }
     if ($it.Mode -eq 2 -and $it.Grain -ge 2) { $dn += ', per scene from the grain plan' }
     [void]$sb.AppendLine('  ' + $crop)
     [void]$sb.AppendLine('  ' + $dn)
@@ -5958,20 +6420,8 @@ function Get-ProfileSummary($it) {
     return ($parts -join '  |  ')
 }
 
-# ---- v1 switches: GPU denoise calibration and strength, dark-scene tuning ----
-$KnlmDefaultFixed = '0.70,1.00,1.30,1.70,2.20'
+# ---- v1 switches: GPU denoise strength, dark-scene tuning ----
 $KnlmScales = @(0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0)
-
-# Fixed KNLMeansCL strengths [levels 1-5] when calibration is off: the profile's list, or the standard one
-function Get-KnlmFixed($p) {
-    $h = ([string]$p['knlm_h']).Trim()
-    if ($h -eq '' -or $h -eq 'auto') { return $KnlmDefaultFixed }
-    return $h
-}
-
-function Scale-HList([string]$h, [double]$k) {
-    return ((@($h.Split(',') | ForEach-Object { ([math]::Round((To-Num $_) * $k, 2)).ToString('0.00', $inv) })) -join ',')
-}
 
 # @(luma_bias, enable_qm, qm_min) for an item: the profile's values when it has them, otherwise the RAZ ones
 function Get-DarkTuneValues($it, $p) {
@@ -6001,10 +6451,15 @@ function Save-ItemAsProfile {
     $v['description'] = ('Saved from the window on ' + (Get-Date -Format 'yyyy-MM-dd') + ', based on ' + $it.Profile + '.')
     $v['encoder'] = $it.Encoder; $v['denoiser'] = $it.Denoiser; $v['mode'] = [string]$it.Mode; $v['grain'] = [string]$it.Grain
     $v['crop'] = $it.Crop; $v['preset'] = $it.Preset; $v['keyint'] = $it.Keyint; $v['svt_params'] = $it.SvtParams
+    if ($it.Workflow -eq 6 -or $it.Workflow -eq 7) { $v['preset'] = ([string]$p['preset']).Trim(); $v['preset_4k'] = $it.Preset }
     $v['resize'] = $it.Resize; $v['tune'] = $it.Tune; $v['vboost'] = $it.VBoost; $v['film_grain'] = $it.FilmGrain
-    $v['grain_iso'] = $it.GrainIso; $v['scene_kf'] = $it.SceneKf
-    if ($it.KnlmAuto -eq '1') { $v['knlm_h'] = 'auto' } elseif ([string]$p['knlm_h'] -eq 'auto') { $v['knlm_h'] = $KnlmDefaultFixed }
+    $v['grain_iso'] = $it.GrainIso; $v['scene_kf'] = $it.SceneKf; $v['grain_strength'] = $it.GrainStr
+    if ($it.KnlmAuto -eq '1') { $v['knlm_h'] = 'auto' } else { $v['knlm_h'] = 'fixed' }
+    $v['knlm_protect'] = [string]$it.KnlmProtect
+    $v['knlm_remove'] = [string]$it.KnlmRemove
+    $v['knlm_skin'] = [string]$it.KnlmSkin
     $v['knlm_scale'] = ([double]$it.KnlmScale).ToString('0.0##', $inv)
+    $v['knlm_d'] = [string]$it.KnlmD; $v['knlm_a'] = [string]$it.KnlmA
     $dt = Get-DarkTuneValues $it $p
     $v['luma_bias'] = $dt[0]; $v['enable_qm'] = $dt[1]; $v['qm_min'] = $dt[2]
     $v['audio_format'] = $it.AudFormat; $v['audio_channels'] = $it.AudChannels; $v['audio_kbps'] = $it.AudKbps; $v['audio_norm'] = $it.AudNorm
@@ -6125,7 +6580,7 @@ function Show-Details {
     try {
         if ($sel.Count -eq 0) {
             $G.spDetails.IsEnabled = $false
-            $G.txtSource.Text = 'No file selected'
+            $G.txtSource.Text = (T 'No file selected')
             $G.txtWarn.Text = ''
             $G.txtNote.Text = ''
             $G.txtPlan.Text = ''
@@ -6164,17 +6619,16 @@ function Show-Details {
         $G.txtPlan.Text = Get-PlanText $it
         $G.btnPlan.IsEnabled = (Test-Path -LiteralPath (Join-Path (Get-PlanDir $it) 'plan.csv'))
         $G.btnAnalyse.IsEnabled = ($it.Workflow -ne 5)
-        if ($it.Denoiser -eq 'knlm') { $G.cbDenoiser.SelectedIndex = 0 } elseif ($it.Denoiser -eq 'none') { $G.cbDenoiser.SelectedIndex = 2 } else { $G.cbDenoiser.SelectedIndex = 1 }
+        if ($it.Denoiser -eq 'none') { $G.cbDenoiser.SelectedIndex = 1 } else { $G.cbDenoiser.SelectedIndex = 0 }
         $G.cbDenoiser.IsEnabled = ($it.Workflow -ne 5)
-        if ($it.Denoiser -eq 'none') { $G.txtDnNote.Text = 'No denoising. Static mode only; the grain choice then just picks a grain table [or none].' }
-        elseif (-not $G.HasVs) { $G.txtDnNote.Text = 'VapourSynth is not ready, so KNLMeansCL is not available. ' + $G.VsNote }
-        elseif ($it.Workflow -eq 4) { $G.txtDnNote.Text = 'The HDR to SDR tonemap workflow uses hqdn3d [the tonemap runs in ffmpeg].' }
-        elseif ($it.Workflow -eq 5) { $G.txtDnNote.Text = 'Anime gets no denoising.' }
+        if ($it.Denoiser -eq 'none') { $G.txtDnNote.Text = (T 'No denoising. Static mode only; the grain choice then just picks a grain table [or none].') }
+        elseif ($it.Workflow -eq 4) { $G.txtDnNote.Text = (T 'The HDR to SDR tonemap workflow uses hqdn3d [the tonemap runs in ffmpeg].') }
+        elseif (-not $G.HasVs) { $G.txtDnNote.Text = (T 'VapourSynth is not ready, so this file cannot be denoised and the encode will stop. Install it in Setup and updates, or set the denoiser to None.') + ' ' + $G.VsNote }
+        elseif ($it.Workflow -eq 5) { $G.txtDnNote.Text = (T 'Anime gets no denoising.') }
         elseif ($it.Denoiser -eq 'knlm') {
-            if ($it.KnlmAuto -eq '1') { $G.txtDnNote.Text = 'Runs on your GPU. Calibrated on each film to remove as much grain as hqdn3d, while keeping edges and texture.' }
-            else { $G.txtDnNote.Text = 'Runs on your GPU with fixed strengths [' + (Scale-HList (Get-KnlmFixed $p) ([double]$it.KnlmScale)) + '].' }
+            if (Test-Measured $it) { $G.txtDnNote.Text = (T 'Runs on your GPU. The film''s grain is measured first: every scene gets the strength that removes about 80% of its own grain [clean scenes get little or none], and the grain put back is what was removed.') }
+            else { $G.txtDnNote.Text = (T 'Runs on your GPU. Levels 0-9 are fixed strengths:') + ' ' + (Get-LadderText ([double]$it.KnlmScale)) + '.' }
         }
-        else { $G.txtDnNote.Text = 'Classic CPU denoiser, same as v4.3.' }
         if ($it.Crf -eq 0) { $G.tbCrf.Text = '' } else { $G.tbCrf.Text = [string]$it.Crf }
         $G.tbPreset.Text = [string]$it.Preset
         $G.tbKeyint.Text = [string]$it.Keyint
@@ -6183,7 +6637,20 @@ function Show-Details {
         $G.tbFilmGrain.Text = [string]$it.FilmGrain
         $G.cbGrainIso.SelectedIndex = 0
         if ($it.GrainIso -ne '') { $G.cbGrainIso.SelectedIndex = 1 + [array]::IndexOf([int[]]$IsoLadder, (Snap-Iso ([int]$it.GrainIso))) }
-        $G.cbGrainIso.IsEnabled = -not ($it.Mode -ne 2 -and $it.Grain -eq 1)
+        $G.cbGrainIso.IsEnabled = -not ($it.Mode -ne 2 -and $it.Grain -eq 1) -and -not (Test-Measured $it)
+        $G.cbGrain.IsEnabled = -not (Test-Measured $it)
+        $G.chkProtect.IsChecked = ($it.KnlmProtect -eq '1')
+        $G.chkSkin.IsChecked = ($it.KnlmSkin -eq '1')
+        $G.cbKnlmRemove.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]@('60', '70', '80', '90'), [string]$it.KnlmRemove))
+        $G.cbKnlmRemove.IsEnabled = ($it.KnlmAuto -eq '1')
+        $gsi = 0
+        $gsb = 99.0
+        for ($q = 0; $q -lt $GrainStrengths.Count; $q++) {
+            $dd = [math]::Abs((To-Num $GrainStrengths[$q]) - (To-Num $it.GrainStr))
+            if ($dd -lt $gsb) { $gsb = $dd; $gsi = $q }
+        }
+        $G.cbGrainStr.SelectedIndex = $gsi
+        $G.cbGrainStr.IsEnabled = ($it.Grain -ge 2)
         $G.chkSceneKf.IsChecked = ($it.SceneKf -eq '1')
         $G.chkDarkTune.IsChecked = ($it.DarkTune -eq '1')
         $G.chkKnlmAuto.IsChecked = ($it.KnlmAuto -eq '1')
@@ -6194,21 +6661,23 @@ function Show-Details {
             if ($dd -lt $kbest) { $kbest = $dd; $ki = $q }
         }
         $G.cbKnlmScale.SelectedIndex = $ki
+        $G.cbKnlmD.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]@('0', '1', '2', '3'), [string]$it.KnlmD))
+        $G.cbKnlmA.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]@('1', '2', '3', '4'), [string]$it.KnlmA))
         $G.spKnlm.IsEnabled = ($it.Denoiser -eq 'knlm' -and $G.HasVs -and $it.Workflow -ne 4 -and $it.Workflow -ne 5)
         $G.cbAudFormat.SelectedIndex = [int]($it.AudFormat -eq 'copy')
         $G.cbAudChannels.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]@('auto', 'keep', 'stereo'), [string]$it.AudChannels))
         $G.tbAudKbps.Text = [string]$it.AudKbps
         $G.chkAudNorm.IsChecked = ($it.AudNorm -eq '1')
         $G.spAudOpus.IsEnabled = ($it.AudFormat -ne 'copy')
-        if ($it.AudFormat -eq 'copy') { $G.txtAudNote.Text = 'The track goes into the new file untouched. Lossless tracks [TrueHD, DTS-HD MA] are 2-6 GB on a film, so the file gets much bigger.' }
-        else { $G.txtAudNote.Text = 'Encoded while the video encodes, so it adds no time.' }
+        if ($it.AudFormat -eq 'copy') { $G.txtAudNote.Text = (T 'The track goes into the new file untouched. Lossless tracks [TrueHD, DTS-HD MA] are 2-6 GB on a film, so the file gets much bigger.') }
+        else { $G.txtAudNote.Text = (T 'Encoded while the video encodes, so it adds no time.') }
         $G.txtProfileSum.Text = Get-ProfileSummary $it
         $G.cbOutWhere.SelectedIndex = [int]([string]$it.OutDir -ne '')
         $G.dpOutDir.IsEnabled = ([string]$it.OutDir -ne '')
         $G.tbOutDir.Text = [string]$it.OutDir
         $G.tbOutName.Text = [string]$it.OutName
         $G.cbOutExists.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]@('number', 'skip', 'replace'), [string]$it.OutExists))
-        $G.txtOutPreview.Text = 'Will be: ' + (Get-OutPreview $it)
+        $G.txtOutPreview.Text = (T 'Will be:') + ' ' + (Get-OutPreview $it)
         Fill-CrfPick $it
         Fill-LazyTab $it
         Update-TabMarks $it
@@ -6337,15 +6806,16 @@ function Write-JobFiles($items, [bool]$analyse) {
         $f.Add('set "PF_vboost=' + $it.VBoost + '"')
         $f.Add('set "PF_film_grain=' + $it.FilmGrain + '"')
         $f.Add('set "PF_grain_iso=' + $it.GrainIso + '"')
+        $f.Add('set "PF_grain_strength=' + $it.GrainStr + '"')
         $f.Add('set "PF_scene_kf=' + $it.SceneKf + '"')
-        if ($it.KnlmAuto -eq '1') {
-            $f.Add('set "PF_knlm_h=auto"')
-            $f.Add('set "PF_knlm_scale=' + ([double]$it.KnlmScale).ToString('0.0##', $inv) + '"')
-        }
-        else {
-            $f.Add('set "PF_knlm_h=' + (Scale-HList (Get-KnlmFixed $p) ([double]$it.KnlmScale)) + '"')
-            $f.Add('set "PF_knlm_scale=1.0"')
-        }
+        # 1.1: auto = measure the film's grain; fixed = the film-relative plan. The strength always travels.
+        if ($it.KnlmAuto -eq '1') { $f.Add('set "PF_knlm_h=auto"') } else { $f.Add('set "PF_knlm_h=fixed"') }
+        $f.Add('set "PF_knlm_scale=' + ([double]$it.KnlmScale).ToString('0.0##', $inv) + '"')
+        $f.Add('set "PF_knlm_protect=' + $it.KnlmProtect + '"')
+        $f.Add('set "PF_knlm_remove=' + $it.KnlmRemove + '"')
+        $f.Add('set "PF_knlm_skin=' + $it.KnlmSkin + '"')
+        $f.Add('set "PF_knlm_d=' + $it.KnlmD + '"')
+        $f.Add('set "PF_knlm_a=' + $it.KnlmA + '"')
         $dt = Get-DarkTuneValues $it $p
         $f.Add('set "PF_luma_bias=' + $dt[0] + '"')
         $f.Add('set "PF_enable_qm=' + $dt[1] + '"')
@@ -6390,6 +6860,8 @@ function Set-Running([bool]$on) {
     $G.btnStart.IsEnabled = -not $on
     $G.btnStop.IsEnabled = $on -and -not $G.Analyse
     $G.btnAbort.IsEnabled = $on
+    $G.btnPause.IsEnabled = $on
+    if (-not $on) { $G.PausedPids = @(); $G.btnPause.Content = (T 'Pause') }
     $G.spQueueTools.IsEnabled = -not $on
     $G.spPlanTools.IsEnabled = -not $on
     $G.wpGlobal.IsEnabled = -not $on
@@ -6421,16 +6893,16 @@ function Get-PlanText($it) {
     $t = ''
     if (Test-Path -LiteralPath $pc) {
         $n = [math]::Max(0, @([System.IO.File]::ReadAllLines($pc) | Where-Object { $_.Trim() -ne '' }).Count - 1)
-        $t = ('Grain plan: {0} scenes' -f $n)
-        if (Test-Path -LiteralPath (Join-Path $pd 'plan_original.csv')) { $t += ', edited by hand' }
-        if ($it.Mode -ne 2) { $t += '  [used in adaptive mode only]' }
+        $t = ((T 'Grain plan: {0} scenes') -f $n)
+        if (Test-Path -LiteralPath (Join-Path $pd 'plan_original.csv')) { $t += ', ' + (T 'edited by hand') }
+        if ($it.Mode -ne 2) { $t += '  ' + (T '[used in adaptive mode only]') }
         $t += '.'
     }
-    elseif ($it.Mode -eq 2) { $t = 'No grain plan yet. It is made when the encode starts, or press Analyse plan to make it now and edit it first.' }
+    elseif ($it.Mode -eq 2) { $t = (T 'No grain plan yet. It is made when the encode starts, or press Analyse plan to make it now and edit it first.') }
     $cal = Join-Path $pd 'knlm_calibration.txt'
     if (Test-Path -LiteralPath $cal) {
         $kv = Read-KeyValueFile $cal
-        if ($kv['h']) { $t += ('  KNLMeansCL calibrated for this film: h ' + ([string]$kv['h']).Replace(',', ' / ') + '.') }
+        if ($kv['info']) { $t += '  ' + (T 'The grain of this film is measured.') }
     }
     return $t.Trim()
 }
@@ -6500,7 +6972,7 @@ function Start-Engine($items, [bool]$analyse) {
         Append-Log "The engine runs in its own console window [Settings > Extras].`r`n"
     }
     Set-Running $true
-    $G.txtNow.Text = 'Starting the engine...'
+    $G.txtNow.Text = (T 'Starting the engine...')
     $G.txtStage.Text = ''
     $G.Tick = 0
     $G.Timer.Start()
@@ -6615,7 +7087,7 @@ function Update-Stats {
     }
     else { $G.stSize.Text = '...' }
     $sub = 'written ' + ($e.MB / 1024.0).ToString('0.00', $inv) + ' GB'
-    if ($G.StEstimate -ne '' -and $G.StEstimate -ne 'N/A') { $sub += '  |  probes said ' + $G.StEstimate + ' GB' }
+    if ($G.StEstimate -ne '' -and $G.StEstimate -ne 'N/A') { $sub += '  |  ' + (T 'probes said') + ' ' + $G.StEstimate + ' GB' }
     $G.stSizeSub.Text = $sub
 
     # speed: SVT-AV1 reports the average; the current speed comes from the last 20 seconds
@@ -6626,6 +7098,7 @@ function Update-Stats {
     $s2 = ''
     if ($null -ne $w20) { $s2 = 'now ' + ([double]$w20[0]).ToString('0.0', $inv) + ' fps  |  ' }
     $G.stSpeedSub.Text = $s2 + ($avg / $fpsSrc).ToString('0.00', $inv) + 'x realtime'
+    if ([string]$G.LoadText -ne '') { $G.stSpeedSub.Text += '  |  ' + $G.LoadText }
 
     # time left: the last 90 seconds count most once there are enough of them
     $rate = $avg
@@ -6669,7 +7142,9 @@ function Poll-Status {
             if ($f.Count -ge 6 -and $f[5].Trim() -ne '') { $x.OutPath = $f[5].Trim(); $G.LastOut = $x.OutPath }
             if (-not $x.Logged) {
                 $x.Logged = $true
-                Add-History $x $outGB ([string]$f[3]) ([string]$x.Quality) ([string]$x.OutPath)
+                $vfps = ''
+                if ($f.Count -ge 7) { $vfps = ([string]$f[6]).Trim() }
+                Add-History $x $outGB ([string]$f[3]) ([string]$x.Quality) ([string]$x.OutPath) $vfps
                 $G.RunSaved += ([double]$x.SrcGB - $outGB)
             }
         }
@@ -6687,8 +7162,19 @@ function Poll-Status {
     $G.StFps = To-Num $st['fps']
     $G.StAudio = To-Num $st['audio_kbps']
     $G.StEstimate = [string]$st['estimate']
+    # 1.1 load meter [written by the engine's watcher every 3 s]
+    $G.LoadText = ''
+    $lf = Join-Path $G.JobDir 'load.txt'
+    if ((Test-Path -LiteralPath $lf) -and ((Get-Date) - (Get-Item -LiteralPath $lf).LastWriteTime).TotalSeconds -lt 12) {
+        $ld = Read-KeyValueFile $lf
+        $lc = [int](To-Num $ld['cpu']); $lg = [int](To-Num $ld['gpu'])
+        $parts = @()
+        if ([string]$ld['cpu'] -ne '' -and $lc -ge 0) { $parts += ('CPU ' + $lc + '%') }
+        if ([string]$ld['gpu'] -ne '' -and $lg -ge 0) { $parts += ('GPU ' + $lg + '%') }
+        if ($parts.Count -gt 0) { $G.LoadText = ($parts -join '  ') }
+    }
     if ($idx -ge 1 -and $idx -le $items.Count -and $res.Count -lt $idx) {
-        $names = @{ analysing = 'Analysing'; adaptive = 'Grain plan'; calibrating = 'Calibrating'; indexing = 'Indexing'; probes = 'Probes'; quality = 'Scoring'; approve = 'Waiting for you'; encoding = 'Encoding'; audio = 'Audio'; muxing = 'Muxing' }
+        $names = @{ analysing = 'Analysing'; adaptive = 'Grain plan'; calibrating = 'Measuring grain'; indexing = 'Indexing'; probes = 'Probes'; quality = 'Scoring'; approve = 'Waiting for you'; encoding = 'Encoding'; audio = 'Audio'; muxing = 'Muxing' }
         $s = $names[$stage]
         if ($null -eq $s) { $s = 'Working' }
         if ($stage -eq 'encoding' -and $G.txtPct.Text -ne '') { $s = 'Encoding ' + $G.txtPct.Text }
@@ -6696,20 +7182,26 @@ function Poll-Status {
         if ([string]$st['quality'] -ne '') { $items[$idx - 1].Quality = [string]$st['quality'] }
     }
     $G.lvQueue.Items.Refresh()
-    if ($idx -ge 1) { $G.txtNow.Text = ('File {0} of {1}:  {2}' -f $idx, $st['total'], $st['name']) }
+    if ($idx -ge 1) {
+        $G.txtNow.Text = ((T 'File {0} of {1}:  {2}') -f $idx, $st['total'], $st['name'])
+        # 1.1: the source size after the name
+        $ji = @($G.JobItems)
+        if ($idx -le $ji.Count -and [double]$ji[$idx - 1].SrcGB -gt 0) { $G.txtNow.Text += '  -  ' + ((T '{0} source') -f (Format-Size ([double]$ji[$idx - 1].SrcGB))) }
+    }
+    if ((Get-PausedCount) -gt 0) { $G.txtNow.Text = (T 'PAUSED') + '  -  ' + $G.txtNow.Text }
 
     $stageText = @{
-        analysing   = 'Reading the file and scanning for black bars.'
-        adaptive    = 'Grain plan: scene cuts and grain in one pass over the film.'
-        calibrating = 'Calibrating KNLMeansCL against the hqdn3d levels on this film [once per film, then cached].'
-        indexing    = 'Indexing the source for VapourSynth [first time only].'
-        probes      = 'Encoding probe ' + $detail + ' for the preview reel and the estimate.'
-        quality     = 'Scoring the probes against the source.'
-        approve     = 'Preview ready.'
-        encoding    = 'Encoding the film.'
-        audio       = 'Video done, waiting for the audio.'
-        muxing      = 'Muxing the final file.'
-        finished    = 'Queue finished.'
+        analysing   = (T 'Reading the file and scanning for black bars.')
+        adaptive    = (T 'Grain plan: scene cuts and grain in one pass over the film.')
+        calibrating = (T 'Measuring the film''s grain and what the grain tables put back [once per film, then cached].')
+        indexing    = (T 'Indexing the source for VapourSynth [first time only].')
+        probes      = ((T 'Encoding probe {0} for the preview reel and the estimate.') -f $detail)
+        quality     = (T 'Scoring the probes against the source.')
+        approve     = (T 'Preview ready.')
+        encoding    = (T 'Encoding the film.')
+        audio       = (T 'Video done, waiting for the audio.')
+        muxing      = (T 'Muxing the final file.')
+        finished    = (T 'Queue finished.')
     }
     $t = $stageText[$stage]
     if ($null -ne $t) { $G.txtStage.Text = $t }
@@ -6722,19 +7214,22 @@ function Poll-Status {
         if ($stage -ne 'encoding') { $G.txtLive.Text = ' ' }
     }
     if ($stage -eq 'approve' -and $null -ne $G.ApproveSince) {
-        if ($G.Held) { $G.txtStage.Text = 'Preview ready. Waiting for you: press Encode or Skip file.' }
+        if ($G.Held) { $G.txtStage.Text = (T 'Preview ready. Waiting for you: press Encode or Skip file.') }
         else {
             $left = [int]([int](To-Num $G.Cfg['AUTO_WAIT']) - ((Get-Date) - $G.ApproveSince).TotalSeconds)
-            $G.txtStage.Text = ('Preview ready. Encoding starts by itself in {0} s unless you press Wait or Skip.' -f [math]::Max(0, $left))
+            $G.txtStage.Text = ((T 'Preview ready. Encoding starts by itself in {0} s unless you press Wait or Skip.') -f [math]::Max(0, $left))
         }
     }
 
     $est = ''
-    if ($st['estimate'] -and $st['estimate'] -ne 'N/A') { $est = 'Probe estimate: ~' + $st['estimate'] + ' GB' }
+    if ($st['estimate'] -and $st['estimate'] -ne 'N/A') {
+        $est = (T 'Probe estimate:') + ' ~' + $st['estimate'] + ' GB'
+        if ([string]$st['estimate_pct'] -match '^-?\d+$') { $est += ', ' + ((T '{0}% smaller') -f $st['estimate_pct']) }
+    }
     if ($st['eta'] -and $st['eta'] -ne 'N/A') { $est += '   |   ~' + $st['eta'] }
     $G.txtEstimate.Text = $est
     $q = [string]$st['quality']
-    if ($q -ne '') { $G.txtQuality.Text = 'Probe quality [average / worst]: ' + $q } else { $G.txtQuality.Text = '' }
+    if ($q -ne '') { $G.txtQuality.Text = (T 'Probe quality [average / worst]:') + ' ' + $q } else { $G.txtQuality.Text = '' }
     $reel = [string]$st['reel']
     $G.btnReel.IsEnabled = ($reel -ne '' -and (Test-Path -LiteralPath $reel))
     $G.ReelPath = $reel
@@ -6778,18 +7273,18 @@ function Finish-Run {
     }
     $G.lvQueue.Items.Refresh()
     if ($G.Analyse) {
-        $G.txtNow.Text = ('Plan analysis finished: {0} of {1} ready' -f $ok, @($G.JobItems).Count)
-        $G.txtStage.Text = 'Select a file and press Edit grain plan. The encode uses the edited plan.'
+        $G.txtNow.Text = ((T 'Plan analysis finished: {0} of {1} ready') -f $ok, @($G.JobItems).Count)
+        $G.txtStage.Text = (T 'Select a file and press Edit grain plan. The encode uses the edited plan.')
     }
     else {
-        $G.txtNow.Text = ('Finished: {0} of {1} done' -f $ok, @($G.JobItems).Count)
-        $G.txtStage.Text = 'Each output has a .log next to it with the settings, the quality score and how long every step took.'
-        if ($G.RunSaved -gt 0) { $G.txtStage.Text = ('Saved ' + (Format-Size $G.RunSaved) + ' this run. ') + $G.txtStage.Text }
+        $G.txtNow.Text = ((T 'Finished: {0} of {1} done') -f $ok, @($G.JobItems).Count)
+        $G.txtStage.Text = (T 'Each output has a .log next to it with the settings, the quality score and how long every step took.')
+        if ($G.RunSaved -gt 0) { $G.txtStage.Text = ((T 'Saved {0} this run.') -f (Format-Size $G.RunSaved)) + ' ' + $G.txtStage.Text }
         if ([string]$G.LastOut -ne '' -and (Test-Path -LiteralPath $G.LastOut)) { $G.btnOpenOut.Visibility = 'Visible'; $G.btnPlayOut.Visibility = 'Visible' }
         $G.TotalSaved = Get-TotalSaved
         Update-Empty
     }
-    if ($G.Aborted) { $G.txtNow.Text = 'Aborted' }
+    if ($G.Aborted) { $G.txtNow.Text = (T 'Aborted') }
     $G.pb.IsIndeterminate = $false
     if (-not $G.Aborted) { $G.pb.Value = 100 }
     $G.txtLive.Text = ' '
@@ -6844,8 +7339,86 @@ function On-Tick {
     catch { Write-LogFile 'errors.log' ('tick: ' + $_.Exception.ToString()) }
 }
 
+# ---- 1.1: Pause / Resume [every process of the engine is frozen and thawed] ----
+$SuspendSource = @'
+using System;
+using System.Runtime.InteropServices;
+public static class Av1Suspend
+{
+    [DllImport("ntdll.dll")] static extern int NtSuspendProcess(IntPtr h);
+    [DllImport("ntdll.dll")] static extern int NtResumeProcess(IntPtr h);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    public static bool Set(int pid, bool suspend)
+    {
+        IntPtr h = OpenProcess(0x0800, false, pid);
+        if (h == IntPtr.Zero) { return false; }
+        try { return (suspend ? NtSuspendProcess(h) : NtResumeProcess(h)) == 0; }
+        finally { CloseHandle(h); }
+    }
+}
+'@
+
+# The engine and everything it started [encoder, vspipe, ffmpeg, audio worker, watcher], console hosts left out
+function Get-EngineTree {
+    $root = 0
+    try { if ($null -ne $G.Proc) { $root = $G.Proc.P.Id } elseif ($null -ne $G.Engine) { $root = $G.Engine.Id } } catch { }
+    if ($root -le 0) { return @() }
+    $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name -ErrorAction SilentlyContinue)
+    $kids = @{}
+    foreach ($p in $all) {
+        $pp = [int]$p.ParentProcessId
+        if (-not $kids.ContainsKey($pp)) { $kids[$pp] = New-Object System.Collections.Generic.List[object] }
+        $kids[$pp].Add($p)
+    }
+    $out = New-Object System.Collections.Generic.List[int]
+    $todo = New-Object System.Collections.Generic.Queue[int]
+    $todo.Enqueue($root)
+    $seen = @{}
+    while ($todo.Count -gt 0) {
+        $id = $todo.Dequeue()
+        if ($seen.ContainsKey($id)) { continue }
+        $seen[$id] = $true
+        $out.Add($id)
+        if ($kids.ContainsKey($id)) {
+            foreach ($c in $kids[$id]) { if ([string]$c.Name -ne 'conhost.exe') { $todo.Enqueue([int]$c.ProcessId) } }
+        }
+    }
+    return , $out.ToArray()
+}
+
+function Get-PausedCount { if ($null -eq $G.PausedPids) { return 0 }; return @($G.PausedPids | Where-Object { $null -ne $_ }).Count }
+
+function Switch-Pause {
+    # a second press within 2 s [a double click, or Enter/Space on the focused button] is ignored
+    if ($null -ne $G.PauseAt -and ((Get-Date) - $G.PauseAt).TotalSeconds -lt 2) { return }
+    $G.PauseAt = Get-Date
+    if (-not ('Av1Suspend' -as [type])) { Add-Type -TypeDefinition $SuspendSource -Language CSharp }
+    if ((Get-PausedCount) -gt 0) {
+        foreach ($id in @($G.PausedPids)) { if ($null -ne $id) { try { [void][Av1Suspend]::Set([int]$id, $false) } catch { } } }
+        $G.PausedPids = @()
+        $G.btnPause.Content = (T 'Pause')
+        Append-Log ("---- Resumed at " + (Get-Date -Format 'HH:mm:ss') + " ----`r`n")
+        return
+    }
+    # Get-EngineTree hands back one array; wrapping it in @() again would make a list holding that array
+    $ids = Get-EngineTree
+    if ($null -eq $ids -or $ids.Count -eq 0) { Gui-Msg 'The engine could not be found, so it cannot be paused.'; return }
+    $done = New-Object System.Collections.Generic.List[int]
+    foreach ($id in $ids) { try { if ([Av1Suspend]::Set([int]$id, $true)) { $done.Add([int]$id) } } catch { } }
+    if ($done.Count -eq 0) { Gui-Msg 'Windows did not allow the encode to be paused.'; return }
+    $G.PausedPids = $done.ToArray()
+    $G.btnPause.Content = (T 'Resume')
+    Append-Log ("---- Paused at " + (Get-Date -Format 'HH:mm:ss') + " [" + $done.Count + " processes frozen]: the encode continues exactly here when you press Resume. ----`r`n")
+}
+
 function Stop-Engine {
     $G.Aborted = $true
+    if ((Get-PausedCount) -gt 0) {
+        if (-not ('Av1Suspend' -as [type])) { Add-Type -TypeDefinition $SuspendSource -Language CSharp }
+        foreach ($id in @($G.PausedPids)) { if ($null -ne $id) { try { [void][Av1Suspend]::Set([int]$id, $false) } catch { } } }
+        $G.PausedPids = @()
+    }
     if ($null -ne $G.JobDir) { try { [System.IO.File]::WriteAllText((Join-Path $G.JobDir 'stop.flag'), 'stop') } catch { } }
     if ($null -ne $G.Proc) { $G.Proc.Kill() }
     elseif ($null -ne $G.Engine) {
@@ -6857,7 +7430,7 @@ function Stop-Engine {
 # ---------------------------------------------------------------------------------------------
 # v7 grain plan editor
 # ---------------------------------------------------------------------------------------------
-$LevelColors = @('#24466E', '#1F5FBF', '#3D85E0', '#86B6F2', '#D3E3FA')
+$LevelColors = @('#3A3F47', '#24466E', '#215296', '#1F5FBF', '#2E72CF', '#3D85E0', '#619DE9', '#86B6F2', '#ACCCF6', '#D3E3FA')
 
 function New-Brush([string]$hex) {
     $b = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($hex))
@@ -6900,11 +7473,11 @@ function Draw-Plan {
     foreach ($r in $E.Rows) {
         $x = $r.Start / $E.Dur * $W
         $w = [math]::Max(1.0, ($r.End - $r.Start) / $E.Dur * $W)
-        $h = ($H - $top - 2) * (0.18 + 0.82 * $r.Level / 5.0)
+        $h = ($H - $top - 2) * (0.12 + 0.88 * $r.Level / [double]$LevelMax)
         $rc = New-Object System.Windows.Shapes.Rectangle
         $rc.Width = $w
         $rc.Height = $h
-        $rc.Fill = $E.Brushes[$r.Level - 1]
+        $rc.Fill = $E.Brushes[$r.Level]
         [System.Windows.Controls.Canvas]::SetLeft($rc, $x)
         [System.Windows.Controls.Canvas]::SetTop($rc, $H - $h)
         [void]$cv.Children.Add($rc)
@@ -6940,11 +7513,11 @@ function Draw-Plan {
         [void]$tk.Children.Add($tb)
     }
     # share of the film per level
-    $share = @(0.0, 0.0, 0.0, 0.0, 0.0)
-    foreach ($r in $E.Rows) { $share[$r.Level - 1] += ($r.End - $r.Start) }
+    $share = New-Object double[] ($LevelMax + 1)
+    foreach ($r in $E.Rows) { $share[$r.Level] += ($r.End - $r.Start) }
     $parts = @()
-    for ($L = 1; $L -le 5; $L++) { $parts += ('level {0}: {1}%' -f $L, [math]::Round(100.0 * $share[$L - 1] / $E.Dur)) }
-    $E.txtShare.Text = ($parts -join '    ') + ('    |    {0} scenes, {1} changed by hand' -f $E.Rows.Count, @($E.Rows | Where-Object { $_.Changed -ne '' }).Count)
+    for ($L = 0; $L -le $LevelMax; $L++) { if ($share[$L] -gt 0) { $parts += ('L{0} {1}%' -f $L, [math]::Round(100.0 * $share[$L] / $E.Dur)) } }
+    $E.txtShare.Text = ($parts -join '   ') + ('    |    {0} scenes, {1} changed by hand' -f $E.Rows.Count, @($E.Rows | Where-Object { $_.Changed -ne '' }).Count)
 }
 
 function Get-RowIndexAt([double]$x) {
@@ -6984,12 +7557,12 @@ function On-PlanSelection {
     foreach ($r in $sel) { $len += ($r.End - $r.Start) }
     $first = $sel[0]
     if ($sel.Count -eq 1) {
-        $E.txtSel.Text = ('Scene {0}: {1} to {2} [{3} s], grain {4}, level {5}, ISO {6}' -f $first.N, $first.StartText, $first.EndText, [math]::Round($len, 1), $first.NoiseText, $first.Level, $first.Iso)
+        $E.txtSel.Text = ((T 'Scene {0}: {1} to {2} [{3} s], grain {4}, level {5}, ISO {6}') -f $first.N, $first.StartText, $first.EndText, [math]::Round($len, 1), $first.NoiseText, $first.Level, $first.Iso)
     }
     else { $E.txtSel.Text = ('{0} scenes selected, {1} of film' -f $sel.Count, (Format-Dur $len)) }
     $E.Loading = $true
     try {
-        $E.cbLevel.SelectedIndex = $first.Level - 1
+        $E.cbLevel.SelectedIndex = $first.Level
         $E.cbIso.SelectedIndex = [array]::IndexOf([int[]]$IsoLadder, (Snap-Iso ([int]$first.Iso)))
     }
     finally { $E.Loading = $false }
@@ -7007,7 +7580,7 @@ function Update-PlanThumb {
     $E.ThumbWant = -1.0
     $E.ThumbBusy = $true
     try {
-        $E.txtThumb.Text = 'Loading...'
+        $E.txtThumb.Text = (T 'Loading...')
         $png = Join-Path $env:TEMP ('av1_thumb_' + $PID + '.png')
         $ff = (Get-Command ffmpeg -ErrorAction Stop).Source
         $r = Invoke-Native $ff @('-hide_banner', '-v', 'error', '-nostdin', '-y', '-ss', $t.ToString('0.###', $inv), '-i', $E.Item.Path, '-frames:v', '1', '-vf', 'scale=640:-2', $png)
@@ -7022,24 +7595,32 @@ function Update-PlanThumb {
             $E.imgThumb.Source = $bi
             $E.txtThumb.Text = ''
         }
-        else { $E.txtThumb.Text = 'No preview frame' }
+        else { $E.txtThumb.Text = (T 'No preview frame') }
     }
-    catch { $E.txtThumb.Text = 'No preview frame' }
+    catch { $E.txtThumb.Text = (T 'No preview frame') }
     finally { $E.ThumbBusy = $false }
     if ($E.ThumbWant -ge 0) { $E.ThumbTimer.Start() }
+}
+
+# 1.1: when a scene's level changes, the grain removed changes with the square of the strength, and the ISO
+# [which grows with the grain energy] follows it. Level 0 puts back nothing.
+function Get-FollowIso([int]$iso, [int]$from, [int]$to) {
+    if ($to -le 0) { return 25 }
+    if ($from -le 0 -or $iso -le 25) { return (Quant-Iso (400.0 * [math]::Pow($HLadder[$to] / $HLadder[7], 2))) }
+    return (Quant-Iso ($iso * [math]::Pow($HLadder[$to] / $HLadder[$from], 2)))
 }
 
 function Set-PlanLevel($rows, [int]$level, [int]$iso) {
     $E = $G.PE
     foreach ($r in @($rows)) {
-        $L = [math]::Min(5, [math]::Max(1, $level))
-        $r.Level = $L
+        $L = [math]::Min($LevelMax, [math]::Max(0, $level))
         if ($iso -gt 0) { $r.Iso = $iso }
-        elseif ($E.chkIsoFollow.IsChecked) { $r.Iso = Get-IsoForLevel $L }
+        elseif ($E.chkIsoFollow.IsChecked) { $r.Iso = Get-FollowIso $r.Iso $r.Level $L }
+        $r.Level = $L
         Update-PlanRow $r
     }
     $E.Dirty = $true
-    $E.txtPlanStatus.Text = 'Not saved yet.'
+    $E.txtPlanStatus.Text = (T 'Not saved yet.')
     $E.lv.Items.Refresh()
     On-PlanSelection
 }
@@ -7047,12 +7628,13 @@ function Set-PlanLevel($rows, [int]$level, [int]$iso) {
 function Step-PlanLevels([int]$delta) {
     $E = $G.PE
     foreach ($r in $E.Rows) {
-        $r.Level = [math]::Min(5, [math]::Max(1, $r.Level + $delta))
-        if ($E.chkIsoFollow.IsChecked) { $r.Iso = Get-IsoForLevel $r.Level }
+        $nl = [math]::Min($LevelMax, [math]::Max(0, $r.Level + $delta))
+        if ($E.chkIsoFollow.IsChecked) { $r.Iso = Get-FollowIso $r.Iso $r.Level $nl }
+        $r.Level = $nl
         Update-PlanRow $r
     }
     $E.Dirty = $true
-    $E.txtPlanStatus.Text = 'Not saved yet.'
+    $E.txtPlanStatus.Text = (T 'Not saved yet.')
     $E.lv.Items.Refresh()
     On-PlanSelection
 }
@@ -7062,19 +7644,22 @@ function Save-Plan {
     $orig = Join-Path $E.Dir 'plan_original.csv'
     if (-not (Test-Path -LiteralPath $orig)) { Copy-Item -LiteralPath $E.Csv -Destination $orig -Force }
     $out = New-Object System.Collections.Generic.List[string]
-    $out.Add('start,end,noise,level,iso')
+    $out.Add($PlanHeader)
     foreach ($r in $E.Rows) { $out.Add(('{0},{1},{2},{3},{4}' -f $r.StartRaw, $r.EndRaw, $r.NoiseRaw, $r.Level, $r.Iso)) }
     [System.IO.File]::WriteAllLines($E.Csv, $out.ToArray())
     # the encode rebuilds these from the plan
     foreach ($f in @('denoise.cmd', 'grain_timed.tbl')) { Remove-Item -LiteralPath (Join-Path $E.Dir $f) -Force -ErrorAction SilentlyContinue }
     $E.Dirty = $false
-    $E.txtPlanStatus.Text = ('Saved at {0}. The analysed plan is kept as plan_original.csv.' -f (Get-Date -Format 'HH:mm:ss'))
+    $E.txtPlanStatus.Text = ((T 'Saved at {0}. The analysed plan is kept as plan_original.csv.') -f (Get-Date -Format 'HH:mm:ss'))
 }
 
 function Show-PlanEditor($it) {
     $pd = Get-PlanDir $it
     $csv = Join-Path $pd 'plan.csv'
     if (-not (Test-Path -LiteralPath $csv)) { Gui-Msg 'This file has no grain plan yet. Press Analyse plan first [or encode it once in adaptive mode].'; return }
+    $hdr = ''
+    try { $hdr = ([System.IO.File]::ReadAllLines($csv) | Select-Object -First 1).Trim() } catch { }
+    if ($hdr -ne $PlanHeader) { Gui-Msg 'This grain plan was made by an older version; its levels and ISO mean something else now. Press Analyse plan to make it again [the scene scan is reused, so it is quick], or just encode: the plan is made again then.'; return }
     $w = Load-Xaml $PlanXaml
     $w.Owner = $G.Win
     $E = @{ Win = $w; Item = $it; Dir = $pd; Csv = $csv; Dirty = $false; Loading = $false; Syncing = $false; ThumbBusy = $false; ThumbWant = -1.0; Anchor = 0; Dragging = $false }
@@ -7107,15 +7692,16 @@ function Show-PlanEditor($it) {
     $E.Dur = $E.Rows[$E.Rows.Count - 1].End
     $E.txtFile.Text = $it.Name + '   |   ' + $pd
     $E.lv.ItemsSource = $E.Rows
-    for ($L = 1; $L -le 5; $L++) {
+    for ($L = 0; $L -le $LevelMax; $L++) {
         [void]$E.cbLevel.Items.Add([string]$L)
         $sp = New-Object System.Windows.Controls.StackPanel
         $sp.Orientation = [System.Windows.Controls.Orientation]::Horizontal
         $sp.Margin = New-Object System.Windows.Thickness(10, 0, 0, 0)
         $sw = New-Object System.Windows.Shapes.Rectangle
-        $sw.Width = 12; $sw.Height = 12; $sw.RadiusX = 2; $sw.RadiusY = 2; $sw.Fill = $E.Brushes[$L - 1]; $sw.Margin = New-Object System.Windows.Thickness(0, 0, 5, 0)
+        $sw.Width = 12; $sw.Height = 12; $sw.RadiusX = 2; $sw.RadiusY = 2; $sw.Fill = $E.Brushes[$L]; $sw.Margin = New-Object System.Windows.Thickness(0, 0, 5, 0)
         $lb = New-Object System.Windows.Controls.TextBlock
-        $lb.Text = 'level ' + $L
+        $lb.Text = 'L' + $L
+        if ($L -eq 0) { $lb.Text = 'L0 none' }
         $lb.FontSize = 11
         $lb.Foreground = $E.DimBrush
         [void]$sp.Children.Add($sw)
@@ -7123,9 +7709,9 @@ function Show-PlanEditor($it) {
         [void]$E.spLegend.Children.Add($sp)
     }
     foreach ($v in $IsoLadder) { [void]$E.cbIso.Items.Add([string]$v) }
-    $E.cbLevel.SelectedIndex = 2
+    $E.cbLevel.SelectedIndex = 7
     $E.cbIso.SelectedIndex = [array]::IndexOf([int[]]$IsoLadder, 400)
-    $E.txtPlanStatus.Text = 'Changes are saved to plan.csv; the encode builds the denoise commands and timed grain table from it.'
+    $E.txtPlanStatus.Text = (T 'Changes are saved to plan.csv; the encode builds the denoise commands and timed grain table from it.')
 
     $E.ThumbTimer = New-Object System.Windows.Threading.DispatcherTimer
     $E.ThumbTimer.Interval = [TimeSpan]::FromMilliseconds(250)
@@ -7164,7 +7750,7 @@ function Show-PlanEditor($it) {
     $E.lv.Add_PreviewKeyDown({
             param($s, $e)
             $k = [string]$e.Key
-            if ($k -match '^(D|NumPad)([1-5])$') {
+            if ($k -match '^(D|NumPad)([0-9])$') {
                 $sel = @($G.PE.lv.SelectedItems)
                 if ($sel.Count -gt 0) { Set-PlanLevel $sel ([int]$Matches[2]) 0 }
                 $e.Handled = $true
@@ -7173,21 +7759,27 @@ function Show-PlanEditor($it) {
     $E.cbLevel.Add_SelectionChanged({
             if ($G.PE.Loading -or -not $G.PE.chkIsoFollow.IsChecked -or $G.PE.cbLevel.SelectedIndex -lt 0) { return }
             $G.PE.Loading = $true
-            try { $G.PE.cbIso.SelectedIndex = [array]::IndexOf([int[]]$IsoLadder, [int](Get-IsoForLevel ($G.PE.cbLevel.SelectedIndex + 1))) }
+            $first = @($G.PE.lv.SelectedItems) | Select-Object -First 1
+            try {
+                if ($null -ne $first) { $fi = Get-FollowIso $first.Iso $first.Level $G.PE.cbLevel.SelectedIndex } else { $fi = Get-FollowIso 400 7 $G.PE.cbLevel.SelectedIndex }
+                $G.PE.cbIso.SelectedIndex = [array]::IndexOf([int[]]$IsoLadder, [int](Snap-Iso ([math]::Max(100, $fi))))
+            }
             finally { $G.PE.Loading = $false }
         })
     $E.btnApply.Add_Click({
             $sel = @($G.PE.lv.SelectedItems)
-            if ($sel.Count -eq 0) { $G.PE.txtPlanStatus.Text = 'Select one or more scenes first.'; return }
-            $iso = [int]$IsoLadder[[math]::Max(0, $G.PE.cbIso.SelectedIndex)]
-            Set-PlanLevel $sel ($G.PE.cbLevel.SelectedIndex + 1) $iso
+            if ($sel.Count -eq 0) { $G.PE.txtPlanStatus.Text = (T 'Select one or more scenes first.'); return }
+            # with Grain follows the level, every scene keeps its own grain [scaled]; otherwise the chosen ISO
+            $iso = 0
+            if (-not $G.PE.chkIsoFollow.IsChecked) { $iso = [int]$IsoLadder[[math]::Max(0, $G.PE.cbIso.SelectedIndex)] }
+            Set-PlanLevel $sel $G.PE.cbLevel.SelectedIndex $iso
         })
     $E.btnPlus.Add_Click({ Step-PlanLevels 1 })
     $E.btnMinus.Add_Click({ Step-PlanLevels -1 })
     $E.btnRevert.Add_Click({
             foreach ($r in $G.PE.Rows) { $r.Level = $r.OrigLevel; $r.Iso = $r.OrigIso; Update-PlanRow $r }
             $G.PE.Dirty = $true
-            $G.PE.txtPlanStatus.Text = 'Back to the analysed plan. Not saved yet.'
+            $G.PE.txtPlanStatus.Text = (T 'Back to the analysed plan. Not saved yet.')
             $G.PE.lv.Items.Refresh()
             Draw-Plan
         })
@@ -7228,9 +7820,9 @@ function Show-Settings {
     $G.S_PackSvt = ($b.Svt -ne '')
     $G.S_PackTables = ($b.TableCount -gt 0)
     $G.S_PackVs = ($b.Vspipe -ne '')
-    if ($G.S_PackSvt) { $G.S_tbSvt.Text = $b.Svt; $G.S_tbSvt.IsEnabled = $false; $G.S_btnSvt.IsEnabled = $false; $G.S_hdSvt.Text = 'SVTAV1ENCAPP.EXE  [in use: the portable pack, bin folder]' }
-    if ($G.S_PackTables) { $G.S_tbTables.Text = $b.Tables; $G.S_tbTables.IsEnabled = $false; $G.S_btnTables.IsEnabled = $false; $G.S_hdTables.Text = ('GRAIN TABLES FOLDER  [in use: the portable pack, tables folder, {0} tables]' -f $b.TableCount) }
-    if ($G.S_PackVs) { $G.S_tbVs.Text = $b.Vspipe; $G.S_tbVs.IsEnabled = $false; $G.S_btnVs.IsEnabled = $false; $G.S_hdVs.Text = 'VSPIPE  [in use: the portable pack, vs folder]' }
+    if ($G.S_PackSvt) { $G.S_tbSvt.Text = $b.Svt; $G.S_tbSvt.IsEnabled = $false; $G.S_btnSvt.IsEnabled = $false; $G.S_hdSvt.Text = (T 'SVTAV1ENCAPP.EXE  [in use: the portable pack, bin folder]') }
+    if ($G.S_PackTables) { $G.S_tbTables.Text = $b.Tables; $G.S_tbTables.IsEnabled = $false; $G.S_btnTables.IsEnabled = $false; $G.S_hdTables.Text = ((T 'GRAIN TABLES FOLDER  [in use: the portable pack, tables folder, {0} tables]') -f $b.TableCount) }
+    if ($G.S_PackVs) { $G.S_tbVs.Text = $b.Vspipe; $G.S_tbVs.IsEnabled = $false; $G.S_btnVs.IsEnabled = $false; $G.S_hdVs.Text = (T 'VSPIPE  [in use: the portable pack, vs folder]') }
     $G.S_tbDevice.Text = $G.Raw['KNLM_DEVICE']
     $G.S_tbLang.Text = $G.Raw['PREF_LANG']
     $G.S_tbWait.Text = $G.Raw['AUTO_WAIT']
@@ -7259,7 +7851,7 @@ function Show-Settings {
     foreach ($p in $G.Profiles) { [void]$G.S_cbDefProfile.Items.Add($p['name']) }
     $G.S_cbDefProfile.SelectedItem = $G.Cfg['DEFAULT_PROFILE']
     if ($G.S_cbDefProfile.SelectedIndex -lt 0) { $G.S_cbDefProfile.SelectedIndex = 0 }
-    if ($G.HasVs) { $G.S_txtVsResult.Text = 'VapourSynth is ready: ' + $G.VsNote } else { $G.S_txtVsResult.Text = 'VapourSynth: ' + $G.VsNote }
+    if ($G.HasVs) { $G.S_txtVsResult.Text = (T 'VapourSynth is ready:') + ' ' + $G.VsNote } else { $G.S_txtVsResult.Text = (T 'VapourSynth:') + ' ' + $G.VsNote }
 
     $G.S_btnSvt.Add_Click({
             $d = New-Object Microsoft.Win32.OpenFileDialog
@@ -7277,16 +7869,16 @@ function Show-Settings {
             if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $G.S_tbTables.Text = $d.SelectedPath }
         })
     $G.S_btnCheckVs.Add_Click({
-            $G.S_txtVsResult.Text = 'Checking...'
+            $G.S_txtVsResult.Text = (T 'Checking...')
             $G.SW.Dispatcher.Invoke([action] { }, [System.Windows.Threading.DispatcherPriority]::Background)
             $t = Test-VapourSynth (Get-SettingsVspipe)
-            if ($t[0]) { $G.S_txtVsResult.Text = 'Ready: ' + $t[1] } else { $G.S_txtVsResult.Text = 'Not ready: ' + $t[1] }
+            if ($t[0]) { $G.S_txtVsResult.Text = (T 'Ready:') + ' ' + $t[1] } else { $G.S_txtVsResult.Text = (T 'Not ready:') + ' ' + $t[1] }
         })
     $G.S_btnGpu.Add_Click({
-            $G.S_txtVsResult.Text = 'Timing KNLMeansCL on each GPU, this takes a few seconds...'
+            $G.S_txtVsResult.Text = (T 'Timing KNLMeansCL on each GPU, this takes a few seconds...')
             $G.SW.Dispatcher.Invoke([action] { }, [System.Windows.Threading.DispatcherPriority]::Background)
             $s = Get-GpuSpeeds (Get-SettingsVspipe)
-            if ($s.Count -eq 0) { $G.S_txtVsResult.Text = 'No GPU ran KNLMeansCL. Check VapourSynth first.'; return }
+            if ($s.Count -eq 0) { $G.S_txtVsResult.Text = (T 'No GPU ran KNLMeansCL. Check VapourSynth first.'); return }
             $best = $s[0]
             $parts = @()
             foreach ($x in $s) { $parts += ('device {0}: {1} fps' -f $x[0], $x[1]); if ($x[1] -gt $best[1]) { $best = $x } }
@@ -7294,7 +7886,7 @@ function Show-Settings {
             $G.S_txtVsResult.Text = (($parts -join ',  ') + ('.  Using device {0}.' -f $best[0]))
         })
     $G.S_btnPack.Add_Click({
-            $G.S_txtPack.Text = 'Building the portable pack...'
+            $G.S_txtPack.Text = (T 'Building the portable pack...')
             Pump-Ui
             $r = Build-PortablePack
             $G.S_txtPack.Text = Get-PackStatus $G.Here
@@ -7311,7 +7903,7 @@ function Show-Settings {
             if ($ans -eq 'Yes') { Start-Process $rel.Url }
         })
     $G.S_btnSvtInstall.Add_Click({
-            $G.S_txtPack.Text = 'Testing the new SVT-AV1 build...'
+            $G.S_txtPack.Text = (T 'Testing the new SVT-AV1 build...')
             Pump-Ui
             $r = Install-SvtBuild
             $G.S_txtPack.Text = Get-PackStatus $G.Here
@@ -7531,14 +8123,14 @@ function Start-Gui {
             'spPlanTools', 'btnAnalyse', 'btnPlan', 'txtPlan',
             'spDetails', 'txtSource', 'txtNote', 'cbProfile', 'txtProfile', 'cbWorkflow', 'cbMode', 'cbGrain', 'cbDenoiser', 'txtDnNote', 'tbCrf', 'cbAudio', 'lbSubs',
             'cbEncoder', 'txtEncoder', 'cbCrop', 'tbPreset', 'tbKeyint', 'tbSvtParams', 'txtParams',
-            'cbResize', 'tbTune', 'tbVboost', 'tbFilmGrain', 'btnSaveProfile', 'cbGrainIso', 'chkSceneKf',
+            'cbResize', 'tbTune', 'tbVboost', 'tbFilmGrain', 'btnSaveProfile', 'cbGrainIso', 'cbGrainStr', 'chkSceneKf',
             'tabDetails', 'tabVideo', 'tabGrain', 'tabAudio', 'tabSubs', 'tabAdv', 'btnResetVideo', 'btnResetGrain', 'btnResetAdv',
-            'spKnlm', 'chkKnlmAuto', 'cbKnlmScale', 'chkDarkTune',
+            'spKnlm', 'chkKnlmAuto', 'chkProtect', 'chkSkin', 'cbKnlmRemove', 'cbKnlmScale', 'cbKnlmD', 'cbKnlmA', 'chkDarkTune',
             'btnSubToggle', 'btnSubUp', 'btnSubDown', 'cbSubDefault',
             'tabOutput', 'tabSource', 'tabCommand', 'cbOutWhere', 'dpOutDir', 'btnOutBrowse', 'tbOutDir', 'tbOutName', 'txtOutPreview', 'cbOutExists',
             'btnResetOutput', 'tbSrcInfo', 'btnCopyCmd', 'tbCmd', 'cbCrfPick', 'cbAudFormat', 'spAudOpus', 'cbAudChannels', 'tbAudKbps', 'chkAudNorm', 'txtAudNote', 'btnResetAudio', 'txtProfileSum',
             'txtWarn', 'cbSimpleQ', 'tabPages', 'tabFiles', 'tabEncoding', 'bdStrip', 'txtStrip', 'txtStripPct', 'pbStrip', 'hdrFiles', 'hdrEncoding', 'btnSimple', 'btnHistory', 'btnAbout', 'btnUp', 'btnDown', 'btnOpenOut', 'btnPlayOut', 'btnDiag',
-            'btnStop', 'btnAbort', 'btnStart', 'wpGlobal', 'cbCpu', 'cbDone', 'chkApprove', 'txtNow', 'txtPct', 'txtStage', 'pb', 'wpStats',
+            'btnPause', 'btnStop', 'btnAbort', 'btnStart', 'wpGlobal', 'cbCpu', 'cbDone', 'chkApprove', 'txtNow', 'txtPct', 'txtStage', 'pb', 'wpStats',
             'stSize', 'stSizeSub', 'stEta', 'stEtaSub', 'stSpeed', 'stSpeedSub', 'stRate', 'stRateSub', 'stFrames', 'stFramesSub',
             'txtEstimate', 'txtQuality', 'btnReel', 'btnApprove', 'btnHold', 'btnSkip', 'dpDone', 'txtDone', 'btnDoneCancel',
             'chkFollow', 'btnCopyLog', 'btnClearLog', 'btnLogs', 'tbLog', 'txtLive')) {
@@ -7553,14 +8145,19 @@ function Start-Gui {
     [void]$G.cbMode.Items.Add((T 'Static  [one strength for the whole film]'))
     [void]$G.cbMode.Items.Add((T 'Adaptive  [per-scene strength from the grain plan]'))
     [void]$G.cbDenoiser.Items.Add((T 'KNLMeansCL  [GPU, VapourSynth]'))
-    [void]$G.cbDenoiser.Items.Add((T 'hqdn3d  [CPU, classic]'))
     [void]$G.cbDenoiser.Items.Add((T 'None'))
+    [void]$G.cbGrainStr.Items.Add((T 'Less  [80% of the removed grain]'))
+    [void]$G.cbGrainStr.Items.Add((T 'All of it  [100%, RAZ Triangle]'))
+    [void]$G.cbGrainStr.Items.Add((T 'More  [120%]'))
+    [void]$G.cbGrainStr.Items.Add((T 'Much more  [150%]'))
     [void]$G.cbCrop.Items.Add((T 'Auto  [scans the whole film, keeps every aspect ratio]'))
     [void]$G.cbCrop.Items.Add((T 'Off  [keep the full frame]'))
     [void]$G.cbResize.Items.Add((T 'As the workflow sets it'))
     [void]$G.cbResize.Items.Add((T '1080p  [scale down to 1920 wide]'))
     [void]$G.cbResize.Items.Add((T '720p  [scale down to 1280 wide]'))
-    foreach ($q in @('Smaller  [saves the most space]', 'Balanced', 'Better  [more detail, bigger files]')) { [void]$G.cbSimpleQ.Items.Add((T $q)) }
+    [void]$G.cbSimpleQ.Items.Add((T 'Smaller  [saves the most space]'))
+    [void]$G.cbSimpleQ.Items.Add((T 'Balanced'))
+    [void]$G.cbSimpleQ.Items.Add((T 'Better  [more detail, bigger files]'))
     [void]$G.cbGrainIso.Items.Add((T 'Auto  [from the grain choice]'))
     foreach ($v in $IsoLadder) { [void]$G.cbGrainIso.Items.Add('ISO ' + $v) }
     foreach ($t in @('Next to the source', 'This folder')) { [void]$G.cbOutWhere.Items.Add((T $t)) }
@@ -7572,9 +8169,21 @@ function Start-Gui {
     [void]$G.cbAudChannels.Items.Add((T 'Stereo  [for TV speakers and headphones]'))
     foreach ($v in $KnlmScales) {
         $lbl = 'x' + ([double]$v).ToString('0.0#', $inv)
-        if ($v -eq 1.0) { $lbl += '  [as measured]' } elseif ($v -lt 1.0) { $lbl += '  [gentler, keeps more grain]' } else { $lbl += '  [stronger, smaller files]' }
+        if ($v -eq 1.0) { $lbl += '  ' + (T '[as measured]') } elseif ($v -lt 1.0) { $lbl += '  ' + (T '[gentler, keeps more grain]') } else { $lbl += '  ' + (T '[stronger, smaller files]') }
         [void]$G.cbKnlmScale.Items.Add($lbl)
     }
+    [void]$G.cbKnlmRemove.Items.Add((T '60%  [keeps the most real texture, biggest]'))
+    [void]$G.cbKnlmRemove.Items.Add((T '70%  [more real texture, a bit bigger]'))
+    [void]$G.cbKnlmRemove.Items.Add((T '80%  [RAZ Triangle]'))
+    [void]$G.cbKnlmRemove.Items.Add((T '90%  [smoother, smaller]'))
+    [void]$G.cbKnlmD.Items.Add((T '0  [this frame only, weakest]'))
+    [void]$G.cbKnlmD.Items.Add((T '1  [one each side, RAZ Triangle]'))
+    [void]$G.cbKnlmD.Items.Add((T '2  [two each side, cleaner]'))
+    [void]$G.cbKnlmD.Items.Add((T '3  [three each side, most GPU]'))
+    [void]$G.cbKnlmA.Items.Add((T '1  [small, least GPU]'))
+    [void]$G.cbKnlmA.Items.Add((T '2  [RAZ Triangle]'))
+    [void]$G.cbKnlmA.Items.Add((T '3  [wider]'))
+    [void]$G.cbKnlmA.Items.Add((T '4  [widest, most GPU]'))
     $G.Simple = ([string](Get-Config $G.Here)['UI_SIMPLE'] -eq '1')
     $G.TotalSaved = Get-TotalSaved
     $G.RunSaved = 0.0
@@ -7652,8 +8261,10 @@ function Start-Gui {
                 param($it)
                 $p = Get-ProfileByName $it.Profile
                 $wasDefault = ($it.Crf -eq (Get-ProfileCrf $p $it.Workflow))
+                $presetDefault = ([string]$it.Preset -eq (Get-ProfilePreset $p $it.Workflow))
                 $it.Workflow = $wf
                 if ($wasDefault) { $it.Crf = Get-ProfileCrf $p $wf }
+                if ($presetDefault) { $it.Preset = Get-ProfilePreset $p $wf }
             }
         })
     $G.cbMode.Add_SelectionChanged({
@@ -7668,7 +8279,7 @@ function Start-Gui {
         })
     $G.cbDenoiser.Add_SelectionChanged({
             if ($G.Loading -or $G.cbDenoiser.SelectedIndex -lt 0) { return }
-            $dn = @('knlm', 'hqdn3d', 'none')[$G.cbDenoiser.SelectedIndex]
+            $dn = @('knlm', 'none')[$G.cbDenoiser.SelectedIndex]
             Edit-Selected { param($it) $it.Denoiser = $dn }
         })
     $G.cbEncoder.Add_SelectionChanged({
@@ -7710,6 +8321,11 @@ function Start-Gui {
             })
     }
     $G.btnSaveProfile.Add_Click({ Save-ItemAsProfile })
+    $G.cbGrainStr.Add_SelectionChanged({
+            if ($G.Loading -or $G.cbGrainStr.SelectedIndex -lt 0) { return }
+            $v = [string]$GrainStrengths[$G.cbGrainStr.SelectedIndex]
+            Edit-Selected { param($it) $it.GrainStr = $v }
+        })
     $G.cbGrainIso.Add_SelectionChanged({
             if ($G.Loading -or $G.cbGrainIso.SelectedIndex -lt 0) { return }
             $v = ''
@@ -7722,6 +8338,23 @@ function Start-Gui {
             if ($G.chkDarkTune.IsChecked) { $v = '1' }
             Edit-Selected { param($it) $it.DarkTune = $v }
         })
+    $G.cbKnlmRemove.Add_SelectionChanged({
+            if ($G.Loading -or $G.cbKnlmRemove.SelectedIndex -lt 0) { return }
+            $v = @('60', '70', '80', '90')[$G.cbKnlmRemove.SelectedIndex]
+            Edit-Selected { param($it) $it.KnlmRemove = $v }
+        })
+    $G.chkSkin.Add_Click({
+            if ($G.Loading) { return }
+            $v = '0'
+            if ($G.chkSkin.IsChecked) { $v = '1' }
+            Edit-Selected { param($it) $it.KnlmSkin = $v }
+        })
+    $G.chkProtect.Add_Click({
+            if ($G.Loading) { return }
+            $v = '0'
+            if ($G.chkProtect.IsChecked) { $v = '1' }
+            Edit-Selected { param($it) $it.KnlmProtect = $v }
+        })
     $G.chkKnlmAuto.Add_Click({
             if ($G.Loading) { return }
             $v = '0'
@@ -7732,6 +8365,16 @@ function Start-Gui {
             if ($G.Loading -or $G.cbKnlmScale.SelectedIndex -lt 0) { return }
             $v = [double]$KnlmScales[$G.cbKnlmScale.SelectedIndex]
             Edit-Selected { param($it) $it.KnlmScale = $v }
+        })
+    $G.cbKnlmD.Add_SelectionChanged({
+            if ($G.Loading -or $G.cbKnlmD.SelectedIndex -lt 0) { return }
+            $v = [string]$G.cbKnlmD.SelectedIndex
+            Edit-Selected { param($it) $it.KnlmD = $v }
+        })
+    $G.cbKnlmA.Add_SelectionChanged({
+            if ($G.Loading -or $G.cbKnlmA.SelectedIndex -lt 0) { return }
+            $v = [string]($G.cbKnlmA.SelectedIndex + 1)
+            Edit-Selected { param($it) $it.KnlmA = $v }
         })
     $G.btnResetVideo.Add_Click({ Reset-Section 'video' })
     $G.btnResetOutput.Add_Click({ Reset-Section 'output' })
@@ -7770,10 +8413,10 @@ function Start-Gui {
     $G.tbOutName.Add_TextChanged({
             if ($G.Loading) { return }
             $v = $G.tbOutName.Text.Trim()
-            if (-not (Test-OutName $v)) { $G.txtOutPreview.Text = 'Not usable: a name cannot be empty or contain \ / : * ? " < > | % ! ^ &'; return }
+            if (-not (Test-OutName $v)) { $G.txtOutPreview.Text = (T 'Not usable: a name cannot be empty or contain \ / : * ? " < > | % ! ^ &'); return }
             foreach ($it in @($G.lvQueue.SelectedItems)) { $it.OutName = $v }
             $first = @($G.lvQueue.SelectedItems)
-            if ($first.Count -gt 0) { $G.txtOutPreview.Text = 'Will be: ' + (Get-OutPreview $first[0]) }
+            if ($first.Count -gt 0) { $G.txtOutPreview.Text = (T 'Will be:') + ' ' + (Get-OutPreview $first[0]) }
         })
     $G.cbOutExists.Add_SelectionChanged({
             if ($G.Loading -or $G.cbOutExists.SelectedIndex -lt 0) { return }
@@ -7892,6 +8535,7 @@ function Start-Gui {
     $G.btnSettings.Add_Click({ Show-Settings })
     $G.btnSetup.Add_Click({ Show-Setup })
     $G.btnStart.Add_Click({ Start-Engine @($G.Queue) $false })
+    $G.btnPause.Add_Click({ Switch-Pause })
     $G.btnStop.Add_Click({
             if ($null -ne $G.JobDir) { [System.IO.File]::WriteAllText((Join-Path $G.JobDir 'stop.flag'), 'stop') }
             $G.btnStop.IsEnabled = $false
@@ -8014,6 +8658,7 @@ catch {
         }
         catch { }
     }
+    if ($Mode -eq 'calibrate') { Write-Output ('FAIL|' + ([string]$_.Exception.Message).Replace('|', '/').Replace("`r", ' ').Replace("`n", ' ')) }
     [Console]::Error.WriteLine('ERROR: ' + $_.Exception.Message)
     exit 1
 }

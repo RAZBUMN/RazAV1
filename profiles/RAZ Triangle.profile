@@ -1,28 +1,41 @@
 # RAZ Triangle - the balance of size, time and look.
 # Your v4.3 settings plus KNLMeansCL on the GPU and the dark-scene options of SVT-AV1 4.x.
 # 1.0: fixed KNLMeansCL strengths per denoise level; the adaptive plan still picks the level for every scene.
+# 1.1: the film's grain is measured, every scene gets its own denoise strength and the removed grain back,
+#      detail protection, GPU-only denoising.
 # Edit any value in Notepad. Lines starting with # are ignored.
 description=v4.3 settings plus GPU denoising [KNLMeansCL, a level per scene] and more bits for dark scenes.
 preset=5
+# 1.1: preset for the 4K workflows [6 and 7]; blank = the same as preset. 6-7 is about 30-100% faster at 4K.
+preset_4k=
 crf=30
 crf_tv=26
 # mode: 1 = static, 2 = adaptive      grain: static 1-4 = none/ISO200/ISO400/ISO800, adaptive 2-4 = light/medium/heavy
+# [with knlm_h=auto the adaptive plan is measured on the film and the grain choice is not needed]
 mode=2
 grain=3
-# denoiser: knlm [GPU, needs VapourSynth] or hqdn3d [CPU]
+# denoiser: knlm [GPU, needs VapourSynth and an OpenCL GPU] or none. 1.1: hqdn3d [CPU] is no longer a choice;
+# only workflow 4 [HDR to SDR tonemap] uses it, inside ffmpeg.
 denoiser=knlm
-# KNLMeansCL strength for denoise levels 1-5:
-#   auto = measured on each film so every level removes as much grain as hqdn3d does [cached in the plan folder]
-#   or five fixed numbers, for example 0.70,1.00,1.30,1.70,2.20
-knlm_h=0.70,1.00,1.30,1.70,2.20
-# auto only: multiply the measured strengths [1.15 = 15% stronger, 0.9 = gentler]
+# auto = measure the film's grain [once per film, cached in the plan folder]: every scene gets the strength
+#        that removes about 80% of its own grain, and the grain put back is what was removed
+# fixed = the film-relative plan of 1.0 [levels around the film's typical grain, from the grain choice]
+knlm_h=auto
+# multiply the denoise strength [1.15 = 15% stronger, 0.9 = gentler]
 knlm_scale=1.0
+# detail protection: edges and texture keep up to half of the source [1 = on, 0 = off]
+knlm_protect=1
+# skin protection: skin-coloured areas keep part of the source, so faces keep their texture [1 = on, 0 = off]
+knlm_skin=1
+# measured plan: how much of each scene's grain is removed [60, 70, 80 or 90 percent of its energy];
+# the rest stays as real grain, the removed part comes back as film grain synthesis
+knlm_remove=80
 # temporal radius [1 = previous and next frame; 2 is stronger on grain but about half the GPU speed]
 knlm_d=1
 # search radius [2 is the usual; 3 finds more matches, slower]
 knlm_a=2
-# chroma strength = luma strength x this
-knlm_chroma=1.0
+# chroma strength = luma strength x this [colour noise costs bits and carries little detail]
+knlm_chroma=1.4
 # Dark scenes: more bits for dark frames, quantisation matrices for smoother gradients
 luma_bias=10
 enable_qm=1
@@ -37,6 +50,8 @@ encoder=mainline
 crop=auto
 # v1: grain ISO [blank = from the grain choice; 100, 200, 260, 320, 400, 500, 600, 800, 1000, 1200, 1400, 1600, 3200 or 6400]
 grain_iso=
+# 1.1: grain amount, percent of the removed grain that is put back [80, 100, 120 or 150]
+grain_strength=100
 # v1: keyframes on scene cuts [1 = on, experimental]
 scene_kf=0
 # v1: audio [blank = Settings > Defaults]: audio_format opus or copy, audio_channels auto, keep or stereo,

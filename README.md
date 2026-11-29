@@ -1,14 +1,14 @@
 # RazAV1
 
 **A specialised Windows tool for one job: shrinking 1080p Blu-ray remuxes to AV1 as far as possible
-while they still look like film.** On most titles the result is around **90% smaller** than the
+while they still look like film.** On the films tested so far the result is **89-97% smaller** than the
 remux, with good quality scores, in a reasonable time on a strong home PC.
 
 > **Personal project, shared as-is.** I built RazAV1 for my own film collection. I fix bugs when I
 > have time, but there is no support promised and no schedule. It is not a general video converter:
 > it is tuned for 1080p film sources first. 4K works, but it is slow on the CPU encoder.
 
-<!-- Screenshot: the Files page with a film in the queue -->
+![RazAV1: the Files page](docs/screenshots/files.png)
 
 ## What it is tuned on
 
@@ -22,9 +22,35 @@ Every default, speed number and size estimate in this project comes from this PC
 | Storage | Samsung 980 NVMe SSD (PCIe 3.0) |
 | OS | Windows 11 |
 
-For example, Casino Royale (1080p remux) came out at 3.49 GB in about 50 minutes, with the
-preview's size estimate within 2% of the result. A laptop or a PC without a strong GPU will be much
-slower: use the **RAZ Triangle Classic** profile there (CPU denoising).
+A laptop or a PC with a weak GPU will be much slower. **RAZ Triangle** needs an OpenCL GPU
+(denoising runs only on the GPU since 1.1); the stock profiles work on any PC.
+
+## Results
+
+Real encodes from the History window of that PC, all with the **RAZ Triangle** profile
+(SVT-AV1, CRF 30, preset 5, Opus 5.1 audio). The speed column started in 1.1, so older encodes
+have none.
+
+| Film (1080p) | Source | AV1 | Saved | Time | Speed | VMAF average / worst probe |
+|---|---|---|---|---|---|---|
+| The Menu (2022) | 29.33 GB | 0.93 GB | 97% | 33 min | | 96.2 / 93.4 |
+| Green Book (2018) | 31.02 GB | 1.82 GB | 94% | 44 min | 69.9 fps | 93.3 / 87.0 |
+| Land of Bad (2024) | 25.55 GB | 1.75 GB | 93% | 33 min | | 92.0 / 82.3 |
+| The Beekeeper (2024) | 22.71 GB | 1.68 GB | 93% | 30 min | 82.1 fps | 95.4 / 89.1 |
+| Fall 2: Deadpoint (2026) | 18.03 GB | 2.04 GB | 89% | 34 min | 68.4 fps | 93.5 / 88.0 |
+| The Platform / El hoyo (2019) | 16.90 GB | 0.84 GB | 95% | 30 min | 78.3 fps | 92.6 / 89.7 |
+| Good Boy (2025) | 16.40 GB | 0.77 GB | 95% | 25 min | | 92.0 / 85.8 |
+| Interior Chinatown S01E03 (streaming source) | 1.99 GB | 0.72 GB | 64% | 18 min | 57.8 fps | 93.3 / 84.0 |
+
+**Seven Blu-ray remuxes: 159.9 GB down to 9.8 GB, about 94% smaller.** That is 1.4 GB per film on
+average, in about 33 minutes each, at 68-82 fps for the video encode. Banding scores stayed at 1.1-2.0
+[under 5 is hard to see]. A streaming source is already compressed, so there is less left to save.
+
+![History: every encode with its size, time, speed and quality](docs/screenshots/history.png)
+
+Full-frame [16:9] films cost more than scope [2.40:1] films, because the black bars are cropped and
+a 16:9 frame has about a third more picture to encode. VMAF and banding are measured on the probes
+before film grain synthesis, so they judge the picture itself, not the added grain.
 
 ## How it works, in short
 
@@ -34,6 +60,12 @@ with a size estimate and quality scores before you commit to the full encode.
 
 Windows 10 1803 or newer, 64-bit. Nothing to install by hand: the app downloads and builds
 everything it needs into its own folder.
+
+## Screenshots
+
+| Encoding page | Setup and updates | Settings |
+|---|---|---|
+| ![Encoding page](docs/screenshots/encoding.png) | ![Setup and updates](docs/screenshots/setup.png) | ![Settings](docs/screenshots/settings.png) |
 
 ## Made with AI
 
@@ -62,7 +94,6 @@ before it went out.
 | Profile | What it does |
 |---|---|
 | **RAZ Triangle** | The tuned pipeline: crop scan, adaptive grain plan, KNLMeansCL denoising on the GPU, timed grain tables, extra bits for dark scenes. |
-| **RAZ Triangle Classic** | The same with the CPU denoiser hqdn3d, for PCs without a usable GPU. |
 | **SVT-AV1 stock**, **SVT-AV1-Essential stock**, **SVT-AV1-HDR stock** | The encoder exactly as its authors ship it. Only what you set in the window is passed on. |
 
 Profiles are plain text files in `profiles\`. **Save as...** turns the settings of a file into a new
@@ -84,13 +115,20 @@ Each one is built, updated and rolled back on its own from **Setup and updates**
 
 - **Crop**: short clips from the whole film are scanned for black bars. Films with changing aspect
   ratios (IMAX scenes) keep their full picture.
-- **Adaptive plan**: the film is split at its scene cuts into segments. Each segment gets a
-  denoise level (1-5) and a grain ISO (100-6400) from the grain measured in it. Neighbouring
-  segments change gradually, and the plan can be edited on a timeline before the encode.
-- **Denoising**: KNLMeansCL on any OpenCL GPU through VapourSynth (or hqdn3d on the CPU) removes the
-  grain at the level the plan sets for each scene, so the encoder doesn't spend bits on noise.
+- **Grain measurement**: before the plan, the film's grain is measured on the GPU on short chunks
+  of the film, and so is the grain the grain tables put back at the output size (both cached).
+- **Adaptive plan**: the film is split at its scene cuts into segments. Each segment gets the
+  denoise level (0-9, 0 = none) that removes about 80% of its own grain, so clean scenes are left
+  almost alone and grainy ones are cleaned, and a grain ISO that puts back what was removed. The
+  plan can be edited on a timeline before the encode.
+- **Denoising**: KNLMeansCL on any OpenCL GPU through VapourSynth, with detail protection: edges and
+  texture (hair, fabric, eyes) keep part of the source, so the cleaning happens mostly on flat areas.
+  Chroma is denoised a little harder than luma. (Only the HDR-to-SDR tonemap workflow uses hqdn3d,
+  because its tonemap runs in ffmpeg.)
 - **Grain synthesis**: the removed grain is added back at playback by the AV1 decoder from a
-  photon-noise grain table, made for the exact output size and switched scene by scene.
+  photon-noise grain table, made for the exact output size and switched scene by scene. The
+  **grain amount** sets how much of the removed grain comes back (80%, 100% by default, 120% or
+  150%). Players or hardware decoders that skip film grain show none at all.
 - **Preview first**: probes spread over the film give a playable preview reel, a size and time
   estimate and a VMAF score per probe, before the hours of the full encode.
 
@@ -144,7 +182,7 @@ backed up in `_update_backup`.
 
 ## Translating
 
-The window comes in English, Romanian, Spanish, French, German, Portuguese (Brazil) and Russian.
+The window comes in English, Romanian, Spanish, French, German, Italian, Polish, Portuguese (Brazil) and Russian.
 The translations were made with AI, so corrections are welcome. The window's texts are in `lang\en.txt`. Copy it to, for example, `lang\ro.txt`, translate the text
 after each `=`, and choose the language in **Settings > Appearance > Language**. Lines you leave out
 stay English. `lang\README.txt` explains the details. Translations are welcome as pull requests.

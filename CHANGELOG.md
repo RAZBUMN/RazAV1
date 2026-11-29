@@ -1,5 +1,57 @@
 # Changelog
 
+## 1.1.0
+
+**Picture: measured denoise and grain**
+- The film's grain is measured before the plan [on the GPU, once per film, cached], and so is the
+  grain the grain tables really put back at the output size. Every scene gets the denoise strength
+  that removes about 80% of its own grain, and the grain put back is what was removed. Clean films
+  and clean scenes are left almost alone [new level 0 = no denoise].
+- Grain removed: 60%, 70%, 80% [default] or 90% of each scene's grain. Less keeps more real texture;
+  changing it needs no new measurement.
+- Grain amount: 80%, 100% [default], 120% or 150% of the removed grain comes back as film grain
+  synthesis.
+- Detail protection [on by default]: edges and texture [hair, beards, fabric, eyes] keep up to half
+  of the source, so denoising works mostly on flat areas like skies and walls.
+- Skin protection [on by default]: skin-coloured areas of every skin tone keep part of the source,
+  so faces keep their pores and texture.
+- Colour noise is denoised a little harder than brightness.
+- Denoise levels 0-9 on one fixed ladder; plans made by 1.0 are made again automatically [the scene
+  scan is reused, so it is quick].
+- Ordered dither after KNLMeansCL: faster, with no visible difference.
+
+**GPU-only denoising**
+- hqdn3d [CPU] is no longer a choice and the RAZ Triangle Classic profile is gone. Without
+  VapourSynth, or when it fails on a film, the file stops with the reason instead of falling back to
+  the CPU. Workflow 4 [HDR to SDR tonemap] still uses hqdn3d inside ffmpeg. The stock profiles need
+  no GPU.
+
+**Quality checks and estimates**
+- Banding score [CAMBI] for every probe next to VMAF, on the picture without film grain. The source
+  is scored too, so banding that is already on the disc is not blamed on the encode.
+- The estimate shows the space saved, for example "~1.93 GB, 89% smaller".
+- One probe now covers the opening minutes, and the size and time estimates are tuned on real encodes.
+
+**Speed**
+- The audio is encoded at the start of each film, while the analysis leaves CPU time free, so it no
+  longer adds time at the end.
+- vspipe gets the same CPU priority and efficiency-mode opt-out as the encoder.
+- Load meter: CPU and GPU use next to the speed on the Encoding page.
+
+**Window**
+- Pause and Resume during an encode.
+- Italian and Polish: nine languages in all, and every text in the window is translated now.
+- The Encoding page shows the source size after the file name; the queue's Quality column shows
+  banding; History shows banding and the real average speed [fps] of every encode.
+- Denoise and grain tab: frames compared [d], search area [a], Grain removed, Protect detail and
+  Protect skin can be set per file.
+- Profiles: `preset_4k`, a separate preset for the 4K workflows.
+
+**Fixes**
+- Subtitles keep their language and name after they are picked, reordered and set as default;
+  chapter names are kept too.
+- The Simple view quality choices and the GPU strength labels can be translated.
+
 ## 1.0.1
 
 - Fixed: 4K HDR10/HLG passthrough failed on every probe with SVT-AV1 4.3 [the encoder refused an
@@ -7,11 +59,6 @@
   were wrong. `--enable-hdr` is now only passed when the encoder still supports it.
 - A probe that produces no video now counts as failed and shows the encoder's own error message.
   When every probe fails, the full encode does not start.
-- Fixed: SVT-AV1 4.3 could not be compiled with Visual Studio 2022 [Clang]; it is now built without
-  its AVX-512 code there [AVX2 is used, quality is the same].
-- Fixed: Copy diagnostics failed with an error.
-- RAZ Triangle uses fixed KNLMeansCL strengths per denoise level by default [measuring on each film
-  is still a switch].
 - Translations of the window: Romanian, Spanish, French, German, Portuguese (Brazil) and Russian
   [AI-translated, corrections welcome]. Pick one in Settings > Appearance > Language.
 - Keyboard: Delete removes the selected files, Alt+Up/Down moves them, Ctrl+O / Ctrl+Shift+O add
@@ -33,6 +80,8 @@ The first public version of RazAV1 (developed privately as "AV1 Master Encoder")
 - Adaptive plan: a denoise level and a grain ISO per scene, gradual changes between scenes, editable
   on a timeline.
 - Denoising with KNLMeansCL on the GPU (fixed strength per level, or measured on each film) or hqdn3d.
+- SVT-AV1 compiles with Visual Studio 2019 (MSVC) or 2022 (Clang; built without its AVX-512 code
+  there, AVX2 is used, quality is the same).
 - Grain tables made by the app: a port of libaom's photon noise generator, any output size, 14 ISO
   steps from 100 to 6400, SDR, HDR10 and HLG. Your own `.tbl` files still come first.
 - Scene cut detection that adapts to motion and ignores flashes; optional keyframes on scene cuts.

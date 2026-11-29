@@ -11,7 +11,7 @@ REM Drop files or folders on this script for the console menus, or use "RazAV1.c
 REM bin, tables and vs folders next to this script are used first [portable pack].
 REM v7: KNLMeansCL calibrates itself against the hqdn3d levels, probes get a quality score, the window shows this output.
 
-set "VER=v1.0.1"
+set "VER=v1.1.0"
 set "SELF=%~f0"
 set "HERE=%~dp0"
 set "HELPER=%~dp0av1_helper.ps1"
@@ -132,7 +132,8 @@ set "HAS_ZSCALE=1"
 ffmpeg -hide_banner -filters 2>nul | findstr /c:" zscale " >nul
 if errorlevel 1 set "HAS_ZSCALE=0"
 
-REM VapourSynth with KNLMeansCL [GPU denoise]. Without it every encode uses hqdn3d, exactly like v4.3.
+REM VapourSynth with KNLMeansCL [GPU denoise]. 1.1: denoising is GPU-only; without VapourSynth a file that
+REM needs denoising stops with a clear reason [workflow 4 keeps hqdn3d, its tonemap runs in ffmpeg].
 set "HAS_VS=0"
 set "VS_EXE="
 set "VS_NOTE=not checked"
@@ -328,7 +329,7 @@ if /i "%WHEN_DONE%"=="none" (set "WHEN_DONE=sleep") else if /i "%WHEN_DONE%"=="s
 goto :go_screen
 
 :go_cycle_dn
-if /i "%PF_denoiser%"=="knlm" (set "PF_denoiser=hqdn3d") else (set "PF_denoiser=knlm")
+if /i "%PF_denoiser%"=="knlm" (set "PF_denoiser=none") else (set "PF_denoiser=knlm")
 goto :go_screen
 
 :go_cycle_cpu
@@ -572,6 +573,20 @@ if "%AUD_IDX%"=="-1" (
 )
 call :audio_topology
 
+REM 1.1: the audio only needs the source and its settings, so it starts now, while the crop scan,
+REM plan and probes leave CPU time free. It is then done before the video instead of after it.
+REM Analyse-only jobs do not encode, so they leave it out.
+set "AUDIO_EARLY=0"
+set "FILE_OK=0"
+if "%ANALYSE_ONLY%"=="1" goto :pf_audio_early_done
+if exist "%AUDIO_STATUS%" del "%AUDIO_STATUS%" >nul 2>&1
+if exist "%RAW_AUDIO%" del "%RAW_AUDIO%" >nul 2>&1
+if exist "%AUDIO_PROG%" del "%AUDIO_PROG%" >nul 2>&1
+start "" /b cmd /c call "%SELF%" --audio-worker
+set "AUDIO_EARLY=1"
+echo    - Audio encode started in the background [track %AUD_IDX%, !AUDIO_TEXT!].
+:pf_audio_early_done
+
 REM ------------------------------------------------------------------
 REM Analysis: frame rate, letterbox crop
 REM ------------------------------------------------------------------
@@ -724,7 +739,25 @@ if not "!SI_MDCV!"=="-" set HDR_OPTS=!HDR_OPTS! --mastering-display "!SI_MDCV!"
 if not "!SI_CLL!"=="-" set HDR_OPTS=!HDR_OPTS! --content-light !SI_CLL!
 :pf_color_done
 
-REM HQDN3D strength per grain profile [anime gets none, and so does denoiser=none]
+REM 1.1: GPU-only denoising. Without VapourSynth only workflow 4 [hqdn3d in ffmpeg], anime and denoiser
+REM none can run, so the file stops here with the reason instead of falling back to the CPU.
+if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="0" if not "%SRC%"=="4" if not "%SRC%"=="5" (
+    set "FAIL_REASON=KNLMeansCL [GPU denoise] needs VapourSynth, which is not ready: !VS_NOTE!. Install it in Setup and updates, or set the denoiser to None."
+    goto :pf_fail
+)
+
+REM 1.1: denoise levels 0-9 on one ladder; the grain choice 1-4 is the classic level 1-4 = level 5, 6, 7, 8.
+REM It sets the static strength and the baseline of the film-relative plan; the measured plan does not need it.
+set "LEVEL9=7"
+if "%S_GRAIN%"=="1" set "LEVEL9=5"
+if "%S_GRAIN%"=="2" set "LEVEL9=6"
+if "%S_GRAIN%"=="4" set "LEVEL9=8"
+set "CAL_TEXT=not measured [static settings, an earlier plan, or measuring switched off]"
+REM 1.1 grain amount: percent of the removed grain that is put back [100 = all of it]
+set "GRAIN_PCT=%PF_grain_strength%"
+if not defined GRAIN_PCT set "GRAIN_PCT=100"
+
+REM HQDN3D strength per grain profile [workflow 4 only since 1.1; anime gets none, and so does denoiser=none]
 set "DENOISE="
 if /i "%PF_denoiser%"=="none" goto :pf_dn_none
 if not "%SRC%"=="5" (
@@ -785,7 +818,14 @@ set "ADAPT=0"
 if "%S_MODE%"=="2" if defined ISO_NUM if not "%SRC%"=="5" if /i not "%PF_denoiser%"=="none" set "ADAPT=1"
 if not "%ADAPT%"=="1" goto :pf_adapt_done
 
-set /a BASE_LEVEL=S_GRAIN
+set "BASE_LEVEL=%LEVEL9%"
+REM 1.1: with KNLMeansCL and the film's grain measured, every scene's strength and grain come from that
+REM measurement [the measured plan]; otherwise the film-relative plan of 1.0 is used
+set "MODEL=0"
+if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="1" if not "%SRC%"=="4" if /i "%PF_knlm_h%"=="auto" set "MODEL=1"
+set "SCALE_W=0"
+if "%SRC%"=="3" set "SCALE_W=1920"
+if defined TARGET_W set "SCALE_W=%TARGET_W%"
 set "PLAN_CSV=!ADAPT_DIR!\plan.csv"
 set "PLAN_TABLE=!ADAPT_DIR!\grain_timed.tbl"
 set "PRE_FILTER=%CROP_FILTER%%BASE_SCALE%null"
@@ -795,6 +835,11 @@ echo.
 echo ====================================================================
 echo [1B/6] Adaptive plan: scene cuts, noise per scene, denoise level, grain ISO
 echo ====================================================================
+if exist "!PLAN_CSV!" findstr /b /c:"start,end,noise,level9,iso_table" "!PLAN_CSV!" >nul 2>&1 || (
+    echo    - The earlier plan was made by an older version; analysing again [the scene scan is reused].
+    del "!PLAN_CSV!" >nul 2>&1
+    del "!ADAPT_DIR!\plan_original.csv" >nul 2>&1
+)
 if not exist "!PLAN_CSV!" goto :pf_adapt_analyze
 echo An earlier plan for this film exists:
 echo    "!PLAN_CSV!"
@@ -805,9 +850,12 @@ goto :pf_adapt_review
 
 :pf_adapt_analyze
 title [!QI!/!QN!] Adaptive analysis - !BASENAME!
+set "MODEL_ARG="
+if "%MODEL%"=="1" call :grain_model
+if "%MODEL%"=="1" set "MODEL_ARG=-Model "!ADAPT_DIR!\knlm_calibration.txt" -KnlScale %PF_knlm_scale% -Remove %PF_knlm_remove%"
 set "ST_STAGE=adaptive"
 call :status
-powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode analyze -Source "%INPUT%" -WorkDir "%ADAPT_DIR%" -Crop "%CUT_CROP%" -PreFilter "%PRE_FILTER%" -Duration %TOTAL_SEC% -BaseLevel %BASE_LEVEL% -BaseIso %ISO_NUM% %PLAN_EXTRA%
+powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode analyze -Source "%INPUT%" -WorkDir "%ADAPT_DIR%" -Crop "%CUT_CROP%" -PreFilter "%PRE_FILTER%" -Duration %TOTAL_SEC% -BaseLevel %BASE_LEVEL% -BaseIso %ISO_NUM% !MODEL_ARG! %PLAN_EXTRA%
 if errorlevel 1 goto :pf_adapt_failed
 
 :pf_adapt_review
@@ -825,10 +873,10 @@ start /wait notepad "%PLAN_CSV%"
 goto :pf_adapt_review
 
 :pf_adapt_accept
-powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode build -WorkDir "%ADAPT_DIR%" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR%
+powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode build -WorkDir "%ADAPT_DIR%" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR% -GrainPct %GRAIN_PCT%
 if errorlevel 1 goto :pf_adapt_failed
 set "HQ0="
-for /f "tokens=1,2,3*" %%A in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode lookup -WorkDir "%ADAPT_DIR%" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR% -At 0 -Length 0') do set "HQ0=%%C"
+for /f "tokens=1,2,3*" %%A in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode lookup -WorkDir "%ADAPT_DIR%" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR% -GrainPct %GRAIN_PCT% -At 0 -Length 0') do set "HQ0=%%C"
 if not defined HQ0 goto :pf_adapt_failed
 set "TAG_GRAIN=%TAG_GRAIN%-Adaptive"
 goto :pf_adapt_done
@@ -855,15 +903,13 @@ goto :pf_end
 :pf_full_run
 
 REM ------------------------------------------------------------------
-REM Denoiser: KNLMeansCL on the GPU through VapourSynth, or hqdn3d in ffmpeg
+REM Denoiser: KNLMeansCL on the GPU through VapourSynth [hqdn3d in ffmpeg for workflow 4 only]
 REM ------------------------------------------------------------------
 set "USE_VS=0"
 if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="1" set "USE_VS=1"
 if "%SRC%"=="4" set "USE_VS=0"
 if "%SRC%"=="5" set "USE_VS=0"
-set "DN_TEXT=hqdn3d [CPU]"
-if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="0" set "DN_TEXT=hqdn3d [CPU] - KNLMeansCL wanted but VapourSynth is not ready: !VS_NOTE!"
-if /i "%PF_denoiser%"=="knlm" if "%SRC%"=="4" set "DN_TEXT=hqdn3d [CPU] - the tonemap workflow uses hqdn3d"
+set "DN_TEXT=hqdn3d [CPU] - the tonemap workflow uses hqdn3d"
 if "%SRC%"=="5" set "DN_TEXT=none [anime]"
 if /i "%PF_denoiser%"=="none" set "DN_TEXT=none"
 if not "%USE_VS%"=="1" goto :pf_vpy_done
@@ -874,10 +920,15 @@ if "%SRC%"=="3" set "SCALE_W=1920"
 if defined TARGET_W set "SCALE_W=%TARGET_W%"
 set "VPY_PLAN="
 if "%ADAPT%"=="1" set "VPY_PLAN=-PlanDir "!ADAPT_DIR!""
-set "KNLM_HLIST=%PF_knlm_h%"
-set "CAL_TEXT=fixed strengths from the profile"
-if /i "%PF_knlm_h%"=="auto" call :calibrate
-powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode vpy -Source "%INPUT%" -OutFile "%VPY%" -Fps "%FPS%" -CropBox "%CROP_BOX%" -ScaleW %SCALE_W% -Denoiser knlm -HList "%KNLM_HLIST%" -ChromaH %PF_knlm_chroma% -KnlD %PF_knlm_d% -KnlA %PF_knlm_a% -DeviceId %KNLM_DEVICE% -Level %S_GRAIN% %VPY_PLAN% >nul
+REM 1.1: one fixed ladder of strengths; the window's GPU strength is already in a measured plan's levels
+set "VPY_SCALE=%PF_knlm_scale%"
+if not defined VPY_SCALE set "VPY_SCALE=1.0"
+if "%ADAPT%"=="1" if "%MODEL%"=="1" set "VPY_SCALE=1.0"
+set "VPY_PROTECT=0.5"
+if "%PF_knlm_protect%"=="0" set "VPY_PROTECT=0"
+set "VPY_SKIN=0.4"
+if "%PF_knlm_skin%"=="0" set "VPY_SKIN=0"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode vpy -Source "%INPUT%" -OutFile "%VPY%" -Fps "%FPS%" -CropBox "%CROP_BOX%" -ScaleW %SCALE_W% -Denoiser knlm -HList ladder -KnlScale %VPY_SCALE% -Protect %VPY_PROTECT% -Skin %VPY_SKIN% -ChromaH %PF_knlm_chroma% -KnlD %PF_knlm_d% -KnlA %PF_knlm_a% -DeviceId %KNLM_DEVICE% -Level %LEVEL9% %VPY_PLAN% >nul
 if errorlevel 1 goto :pf_vs_failed
 echo.
 echo    - Preparing VapourSynth [indexes the source the first time, starts KNLMeansCL on GPU %KNLM_DEVICE%]...
@@ -885,13 +936,17 @@ set "ST_STAGE=indexing"
 call :status
 call "%VS_EXE%" --info "%VPY%" >nul 2>"%ADAPT_DIR%\vs_error.txt"
 if errorlevel 1 goto :pf_vs_failed
-set "DN_TEXT=KNLMeansCL [GPU %KNLM_DEVICE%, d=%PF_knlm_d% a=%PF_knlm_a%, h !KNLM_HLIST!]"
+set "DN_TEXT=KNLMeansCL [GPU %KNLM_DEVICE%, d=%PF_knlm_d% a=%PF_knlm_a%, chroma x%PF_knlm_chroma%, detail protection %VPY_PROTECT%, skin protection %VPY_SKIN%]"
+if "%ADAPT%"=="1" if "%MODEL%"=="1" set "DN_TEXT=!DN_TEXT! - level per scene from its measured grain"
+if not "%ADAPT%"=="1" set "DN_TEXT=!DN_TEXT! - level %LEVEL9% x%VPY_SCALE%"
 goto :pf_vpy_done
 :pf_vs_failed
+REM 1.1: no CPU fallback any more; the reason is in vs_error.txt
 set "USE_VS=0"
-set "DN_TEXT=hqdn3d [CPU] - VapourSynth failed, see vs_error.txt in the plan folder"
-echo [WARNING] VapourSynth could not run this film, falling back to hqdn3d:
+echo [ERROR] VapourSynth could not run this film:
 if exist "!ADAPT_DIR!\vs_error.txt" type "!ADAPT_DIR!\vs_error.txt"
+set "FAIL_REASON=VapourSynth could not run this film [KNLMeansCL GPU denoise], see vs_error.txt in the plan folder: !ADAPT_DIR!"
+goto :pf_fail
 :pf_vpy_done
 
 REM Dark-scene options from the profile [SVT-AV1 4.x]
@@ -916,7 +971,7 @@ if /i not "%PF_out_exists%"=="skip" goto :pf_name_number
 echo.
 echo [SKIP] "!FINAL_OUTPUT!" already exists [Output tab: skip].
 >>"%RESULTS%" echo(SKIP^|!BASENAME!^|already exists: !FINAL_OUTPUT!
-exit /b 0
+goto :pf_end
 :pf_name_number
 set "ONUM=2"
 :pf_name_loop
@@ -967,10 +1022,14 @@ echo Video:    %FPS% fps, crop: !CROP_TEXT!
 echo Audio:    track %AUD_IDX% [!AUD_LANG!], !IN_CH! ch [!IN_LAYOUT!] to !AUDIO_LAYOUT!, !AUDIO_TEXT!
 if "%SRC%"=="7" echo HDR:      kept as !SI_KIND!, mastering !SI_MDCV!, MaxCLL,MaxFALL !SI_CLL!
 if "%ADAPT%"=="1" (
-    echo Grain:    adaptive, grain ISO 100-6400 by scene [ISO %ISO_NUM% at the film's typical grain], denoise level 1-5 [baseline level %BASE_LEVEL%]
+    if "%MODEL%"=="1" (
+        echo Grain:    measured per scene: denoise level 0-9 from each scene's own grain, %GRAIN_PCT%%% of the removed grain put back
+    ) else (
+        echo Grain:    adaptive, film-relative: grain ISO by scene [ISO %ISO_NUM% at the film's typical grain], %GRAIN_PCT%%% grain, denoise level 1-9 [baseline level %BASE_LEVEL%]
+    )
     echo Plan:     "!PLAN_CSV!"
 ) else if defined TABLE (
-    echo Grain:    !TAG_GRAIN! table "!TABLE!" [!TABLE_KIND!, canvas !OUT_W!x!OUT_H!]
+    echo Grain:    !TAG_GRAIN! at %GRAIN_PCT%%%, table "!TABLE!" [!TABLE_KIND!, canvas !OUT_W!x!OUT_H!]
 ) else (
     echo Grain:    off
 )
@@ -988,7 +1047,11 @@ if not "%TABLE_HDR%"=="0" if defined TABLE if "!TABLE_HDRMATCH!"=="0" echo [WARN
 >>"%LOG%" echo(Settings: !ENC_NOTE!
 if "%USE_VS%"=="1" >>"%LOG%" echo(Filter:   VapourSynth script !VPY!
 if not "%USE_VS%"=="1" >>"%LOG%" echo(Filter:   !VFILTER!
->>"%LOG%" echo(SVT:      !SVT_OPTS!
+if "%ADAPT%"=="1" (
+    >>"%LOG%" echo(SVT:      !SVT_BASE! --film-grain 1 --film-grain-denoise 0 --fgs-table "!PLAN_TABLE!"
+) else (
+    >>"%LOG%" echo(SVT:      !SVT_OPTS!
+)
 >>"%LOG%" echo(Audio:    track %AUD_IDX% [!AUD_LANG!], !IN_CH! ch [!IN_LAYOUT!] to !AUDIO_LAYOUT!, !AUDIO_TEXT!
 >>"%LOG%" echo(Subs:     !SUBS_TEXT!
 >>"%LOG%" echo(Denoise:  !DN_TEXT!
@@ -1049,6 +1112,7 @@ for /f "usebackq tokens=1,2" %%T in ("%PTS_FILE%") do (
 
 REM v7: quality score of every probe against the source
 set "Q_TEXT="
+set "Q_BAND="
 set "Q_SHORT="
 if "%QUALITY%"=="1" if %PROBE_VOK% GTR 0 call :quality
 
@@ -1059,10 +1123,17 @@ set "EST_TIME=N/A"
 set "EST_METHOD=plain"
 set "EST_PLAN="
 if "%ADAPT%"=="1" set "EST_PLAN=-PlanDir "!ADAPT_DIR!""
-for /f "usebackq tokens=1-3 delims=|" %%E in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode estimate -ProbeDir "%PROBE_DIR%" -PointsFile "%PTS_FILE%" -Duration %TOTAL_SEC% -CreditsAt %CREDITS_AT% -AudioKbps %AUDIO_KBPS% -Fps "%FPS%" -ProbeCs %PROBE_CS% -ProbeOk %PROBE_VOK% %EST_PLAN%`) do (
+REM 1.1: probes through VapourSynth pay a start-up cost [vspipe and KNLMeansCL start for every probe]
+REM that the long encode pays once, so their speed is scaled up more. Measured: 72.3 fps predicted,
+REM 81.2 fps real with the old factor 1.15; 1.1: 66.8 predicted, 82.3 real with 1.27 [needed 1.56];
+REM 1.1 tests: 73.2 predicted, 68.4 real with 1.5 [needed 1.40], so 1.45.
+if "%USE_VS%"=="1" set "EST_PLAN=!EST_PLAN! -SpeedFactor 1.45"
+set "EST_PCT="
+for /f "usebackq tokens=1-4 delims=|" %%E in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode estimate -Source "%INPUT%" -ProbeDir "%PROBE_DIR%" -PointsFile "%PTS_FILE%" -Duration %TOTAL_SEC% -CreditsAt %CREDITS_AT% -AudioKbps %AUDIO_KBPS% -Fps "%FPS%" -ProbeCs %PROBE_CS% -ProbeOk %PROBE_VOK% %EST_PLAN%`) do (
     set "EST_GB=%%E"
     set "EST_TIME=%%F"
     set "EST_METHOD=%%G"
+    if not "%%H"=="-" set "EST_PCT=%%H"
 )
 call :now_unix TA3
 call :dur TA3 TA2 DUR_PROBES
@@ -1079,14 +1150,20 @@ set "PROBE_DIR="
 
 echo --------------------------------------------------------------------
 echo [ESTIMATE] Probes: %SAMPLE_COUNT% run, %PROBE_FAIL% failed
-echo [ESTIMATE] Predicted final size: ~%EST_GB% GB [including the audio, !EST_METHOD!]
+if defined EST_PCT (
+    echo [ESTIMATE] Predicted final size: ~%EST_GB% GB, !EST_PCT!%% smaller than the source [including the audio, !EST_METHOD!]
+) else (
+    echo [ESTIMATE] Predicted final size: ~%EST_GB% GB [including the audio, !EST_METHOD!]
+)
 echo [ESTIMATE] Predicted encode time: ~%EST_TIME%
 if defined Q_TEXT echo [QUALITY]  !Q_TEXT!
+if defined Q_BAND echo [BANDING]  !Q_BAND!
 if exist "!PREVIEW_REEL!" echo [PREVIEW]  Playable reel: "!PREVIEW_REEL!"
 if exist "!PREVIEW_REEL!" set "ST_REEL=!PREVIEW_REEL!"
 echo --------------------------------------------------------------------
->>"%LOG%" echo(Estimate: ~%EST_GB% GB, ~%EST_TIME% [%SAMPLE_COUNT% probes, %PROBE_FAIL% failed]
+>>"%LOG%" echo(Estimate: ~%EST_GB% GB [!EST_PCT!%% smaller], ~%EST_TIME% [%SAMPLE_COUNT% probes, %PROBE_FAIL% failed]
 if defined Q_TEXT >>"%LOG%" echo(Quality:  !Q_TEXT!
+if defined Q_BAND >>"%LOG%" echo(Banding:  !Q_BAND!
 
 if %PROBE_FAIL% GEQ %SAMPLE_COUNT% (
     set "FAIL_REASON=Every probe failed, so the full encode was not started. Encoder message: !PROBE_ERR!"
@@ -1158,11 +1235,20 @@ call :now_unix T0
 if exist "%VID_PROG%" del "%VID_PROG%" >nul 2>&1
 
 echo.
+if "%AUDIO_EARLY%"=="1" goto :pf_audio_running
 echo [4/6] Starting audio encode in the background...
 if exist "%AUDIO_STATUS%" del "%AUDIO_STATUS%" >nul 2>&1
 if exist "%RAW_AUDIO%" del "%RAW_AUDIO%" >nul 2>&1
 if exist "%AUDIO_PROG%" del "%AUDIO_PROG%" >nul 2>&1
 start "" /b cmd /c call "%SELF%" --audio-worker
+goto :pf_audio_started
+:pf_audio_running
+if exist "%AUDIO_STATUS%" (
+    echo [4/6] Audio encode: already finished during the analysis.
+) else (
+    echo [4/6] Audio encode: still running from the start of this file.
+)
+:pf_audio_started
 
 echo.
 echo [5/6] Encoding video with SVT-AV1 [audio runs in parallel, progress also in the window title]...
@@ -1186,6 +1272,17 @@ set "VRC=%errorlevel%"
 :pf_encode_done
 call :now_unix TV
 call :dur TV T0 DUR_VIDEO
+REM 1.1: real speed of the video encode [frames of the film / encode time], for History
+set "VID_FPS="
+set "TSI=0"
+for /f "tokens=1 delims=." %%a in ("%TOTAL_SEC%") do set /a "TSI=%%a" 2>nul
+set /a "VSEC=TV-T0"
+if !VSEC! GTR 0 if !TSI! GTR 0 (
+    set /a "VFR=TSI*FPSN/FPSD"
+    set /a "VF10=VFR*10/VSEC"
+    set /a "VFI=VF10/10, VFD=VF10%%10"
+    set "VID_FPS=!VFI!.!VFD!"
+)
 if exist "%VID_PROG%" del "%VID_PROG%" >nul 2>&1
 
 if not "%VRC%"=="0" (
@@ -1268,7 +1365,7 @@ ffmpeg -nostdin -y -v error -stats -fflags +genpts -r %FPS% -i "%RAW_VIDEO%" -i 
   -map 0:v:0 -map 1:a:0 %SUB_MAP% ^
   -c copy %SUB_CODEC% ^
   -map_chapters 2 ^
-  -map_metadata -1 ^
+  -map_metadata:g -1 ^
   -metadata:s:a:0 language=%AUD_LANG% ^
   -metadata "comment=!ENC_NOTE!" ^
   -cues_to_front 1 -reserve_index_space 100k -max_interleave_delta 0 ^
@@ -1300,12 +1397,16 @@ echo SUCCESS  [file !QI! of !QN!]
 echo Output:  "!FINAL_OUTPUT!"
 echo Size:    %ACT_GB% GB [estimated %EST_GB% GB]
 if defined Q_TEXT echo Quality: !Q_TEXT!
+if defined Q_BAND echo Banding: !Q_BAND!
 echo Time:    %EH%h %EM%m [estimated %EST_TIME%]
+if defined VID_FPS echo Speed:   !VID_FPS! fps on average [video encode]
 echo Steps:   crop !DUR_CROP!, plan !DUR_PLAN!, probes !DUR_PROBES!, video !DUR_VIDEO!, finish !DUR_FINISH!
 echo ====================================================================
 >>"%LOG%" echo(Result:   OK, %ACT_GB% GB in %EH%h %EM%m - %DATE% %TIME%
 >>"%LOG%" echo(Timing:   crop scan !DUR_CROP!, adaptive plan !DUR_PLAN!, probes !DUR_PROBES!, video encode !DUR_VIDEO!, audio wait and mux !DUR_FINISH!
->>"%RESULTS%" echo(OK^|!BASENAME!^|%ACT_GB% GB^|%EH%h %EM%m^|!Q_SHORT!^|!FINAL_OUTPUT!
+if defined VID_FPS >>"%LOG%" echo(Speed:    !VID_FPS! fps on average in the video encode
+>>"%RESULTS%" echo(OK^|!BASENAME!^|%ACT_GB% GB^|%EH%h %EM%m^|!Q_SHORT!^|!FINAL_OUTPUT!^|!VID_FPS!
+set "FILE_OK=1"
 goto :pf_end
 
 :pf_mux_failed
@@ -1328,6 +1429,17 @@ if defined PROBE_DIR if exist "%PROBE_DIR%" rmdir /s /q "%PROBE_DIR%" >nul 2>&1
 if "%UNATTENDED%"=="1" timeout /t 5 /nobreak >nul
 
 :pf_end
+REM 1.1: a file that stopped early [skipped, failed, plan only] must not leave the early audio encode
+REM running or its half-written file behind. A finished video stream [resume file] keeps its audio.
+if "%AUDIO_EARLY%"=="1" if not "%FILE_OK%"=="1" if not exist "%RESUME_FILE%" call :audio_stop
+exit /b 0
+
+:audio_stop
+powershell -NoProfile -Command "$t = $env:RAW_AUDIO; Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'ffmpeg.exe' -and $_.CommandLine -and $_.CommandLine.Contains($t) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+timeout /t 1 /nobreak >nul
+if exist "%RAW_AUDIO%" del "%RAW_AUDIO%" >nul 2>&1
+if exist "%AUDIO_STATUS%" del "%AUDIO_STATUS%" >nul 2>&1
+if exist "%AUDIO_PROG%" del "%AUDIO_PROG%" >nul 2>&1
 exit /b 0
 
 
@@ -1427,7 +1539,7 @@ if "%S_SRC%"=="5" (
 )
 echo [2] DENOISE AND GRAIN MODE:
 echo      1. Static   [one denoise strength and one grain table for the whole film]
-echo      2. Adaptive [per-scene denoise level 1-5 and grain ISO 100-6400]
+echo      2. Adaptive [per-scene denoise level 1-9 and grain ISO 100-6400]
 call :ask S_MODE "Select [1-2]" %DEF_MODE% "1 2"
 echo.
 if "%S_MODE%"=="2" goto :mm_adaptive
@@ -1444,9 +1556,9 @@ goto :mm_crf
 
 :mm_adaptive
 echo [3] HOW GRAINY IS THIS FILM OVERALL? [the plan works up and down from this]
-echo      1. Light  [modern digital, clean]  - baseline level 2
-echo      2. Medium [typical 35mm]           - baseline level 3
-echo      3. Heavy  [16mm, high ISO, old]    - baseline level 4
+echo      1. Light  [modern digital, clean]  - baseline level 4 of 9
+echo      2. Medium [typical 35mm]           - baseline level 5 of 9
+echo      3. Heavy  [16mm, high ISO, old]    - baseline level 6 of 9
 call :ask G_ADAPT "Select [1-3]" %DEF_GRAIN_A% "1 2 3"
 set /a S_GRAIN=G_ADAPT+1
 
@@ -1711,7 +1823,7 @@ if "%SCALED%"=="1" for /f "tokens=1,2" %%A in ('powershell -NoProfile -Command "
 set "TABLE="
 set "TABLE_KIND="
 set "TABLE_HDRMATCH=1"
-for /f "usebackq tokens=1-3 delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode table -TableDir "%DIR_TABLES%" -Iso %ISO_NUM% -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR% 2^>nul`) do (
+for /f "usebackq tokens=1-3 delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode table -TableDir "%DIR_TABLES%" -Iso %ISO_NUM% -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR% -GrainPct %GRAIN_PCT% 2^>nul`) do (
     set "TABLE=%%A"
     set "TABLE_KIND=%%B"
     set "TABLE_HDRMATCH=%%C"
@@ -1781,7 +1893,7 @@ exit /b 0
 
 :probe_adapt
 REM Looks up denoise level, ISO tier and table for the segment in the middle of this probe
-for /f "tokens=1,2,3*" %%A in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode lookup -WorkDir "%ADAPT_DIR%" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR% -At %PT% -Length 15') do (
+for /f "tokens=1,2,3*" %%A in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode lookup -WorkDir "%ADAPT_DIR%" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR% -GrainPct %GRAIN_PCT% -At %PT% -Length 15') do (
     set "PVF=%VF_PRE%,hqdn3d=%%C"
     set POPTS=%SVT_BASE% --film-grain 1 --film-grain-denoise 0 --fgs-table "%%D"
     set "PINFO=  [denoise level %%A, ISO%%B]"
@@ -1819,6 +1931,7 @@ if not defined STATUS_FILE exit /b 0
     echo(stage=!ST_STAGE!
     echo(detail=!ST_DETAIL!
     echo(estimate=!EST_GB!
+    echo(estimate_pct=!EST_PCT!
     echo(eta=!EST_TIME!
     echo(reel=!ST_REEL!
     echo(duration=!TOTAL_SEC!
@@ -1828,22 +1941,25 @@ if not defined STATUS_FILE exit /b 0
 )
 exit /b 0
 
-:calibrate
-REM v7: KNLMeansCL strengths that leave as much grain as the hqdn3d levels [cached in the plan folder]
-set "KNLM_HLIST=0.70,1.00,1.30,1.70,2.20"
-set "CAL_TEXT=calibration failed, so fixed strengths are used"
+:grain_model
+REM 1.1: measures the film's grain [KNLMeansCL ladder on chunks of the film] and what the grain tables put
+REM back at this size [cached]. Both are kept in the plan folder; without them the film-relative plan is used.
+set "CAL_OK=0"
+set "CAL_TEXT=the grain could not be measured, so the film-relative plan is used"
 set "ST_STAGE=calibrating"
 set "ST_DETAIL="
 call :status
-echo    - Calibrating KNLMeansCL against the hqdn3d levels on this film...
-for /f "usebackq tokens=1-2* delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode calibrate -Source "%INPUT%" -WorkDir "%ADAPT_DIR%" -PreFilter "%VF_PRE%" -CropBox "%CROP_BOX%" -ScaleW %SCALE_W% -Fps "%FPS%" -Duration %TOTAL_SEC% -DeviceId %KNLM_DEVICE% -Vspipe "%VS_EXE%" -KnlD %PF_knlm_d% -KnlA %PF_knlm_a% -KnlScale %PF_knlm_scale%`) do (
+echo    - Measuring the film's grain and the grain tables [once per film, then cached]...
+for /f "usebackq tokens=1* delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode calibrate -Source "%INPUT%" -WorkDir "%ADAPT_DIR%" -PreFilter "%VF_PRE%" -CropBox "%CROP_BOX%" -ScaleW %SCALE_W% -Fps "%FPS%" -Duration %TOTAL_SEC% -DeviceId %KNLM_DEVICE% -Vspipe "%VS_EXE%" -KnlD %PF_knlm_d% -KnlA %PF_knlm_a% -SvtExe "%SVT_EXE%" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR%`) do (
     if "%%A"=="OK" (
-        set "KNLM_HLIST=%%B"
-        set "CAL_TEXT=%%C"
+        set "CAL_OK=1"
+        set "CAL_TEXT=%%B"
     )
+    if "%%A"=="FAIL" set "CAL_TEXT=the grain could not be measured [%%B], so the film-relative plan is used"
 )
-echo    - KNLMeansCL strength per level: !KNLM_HLIST!
+if not "!CAL_OK!"=="1" set "MODEL=0"
 echo      !CAL_TEXT!
+if defined LOG >>"%LOG%" echo(Grain:    !CAL_TEXT!
 exit /b 0
 
 :quality
@@ -1858,10 +1974,16 @@ if "%USE_VS%"=="1" set "Q_VPY=%VPY%"
 set "Q_W=1920"
 if "%SRC%"=="6" set "Q_W=3840"
 if "%SRC%"=="7" set "Q_W=3840"
-for /f "usebackq tokens=1-5 delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode quality -ProbeDir "%PROBE_DIR%" -PointsFile "%PTS_FILE%" -Source "%INPUT%" -PreFilter "%VF_PRE%" -Fps "%FPS%" -Vspipe "%VS_EXE%" -Vpy "%Q_VPY%" -OutW %Q_W%`) do (
+set "Q_BAND="
+for /f "usebackq tokens=1-9 delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode quality -ProbeDir "%PROBE_DIR%" -PointsFile "%PTS_FILE%" -Source "%INPUT%" -PreFilter "%VF_PRE%" -Fps "%FPS%" -Vspipe "%VS_EXE%" -Vpy "%Q_VPY%" -OutW %Q_W%`) do (
     if "%%A"=="OK" (
         set "Q_TEXT=%%B %%C average, worst probe %%D [%%E probes, before grain synthesis]"
         set "Q_SHORT=%%B %%C / %%D"
+        if not "%%F"=="-" if not "%%F"=="" (
+            set "Q_SHORT=%%B %%C/%%D, band %%F"
+            set "Q_BAND=banding %%F average, worst %%G in probe %%H [CAMBI without grain; under 5 is hard to see]"
+            if not "%%I"=="-" set "Q_BAND=banding %%F average, worst %%G in probe %%H [source %%I] [CAMBI without grain; under 5 is hard to see]"
+        )
     )
 )
 call :status
@@ -1879,15 +2001,19 @@ set "PF_tune="
 set "PF_vboost="
 set "PF_film_grain="
 set "PF_grain_iso="
+set "PF_grain_strength=100"
 set "PF_scene_kf=0"
 set "PF_preset=5"
 set "PF_crf=30"
 set "PF_crf_tv=26"
 set "PF_mode=2"
 set "PF_grain=3"
-set "PF_denoiser=hqdn3d"
-set "PF_knlm_h=0.40,0.60,0.80,1.10,1.45"
-set "PF_knlm_chroma=1.0"
+set "PF_denoiser=knlm"
+set "PF_knlm_h=auto"
+set "PF_knlm_chroma=1.4"
+set "PF_knlm_protect=1"
+set "PF_knlm_remove=80"
+set "PF_knlm_skin=1"
 set "PF_knlm_d=1"
 set "PF_knlm_a=2"
 set "PF_knlm_scale=1.0"
@@ -1908,12 +2034,16 @@ set "PF_subs=0"
 set "PF_FILE=%HERE%profiles\%~1.profile"
 if not exist "%PF_FILE%" exit /b 0
 for /f "usebackq eol=# tokens=1,* delims==" %%A in ("%PF_FILE%") do set "PF_%%A=%%B"
+REM 1.1: hqdn3d is no longer a choice; older profiles that ask for it get KNLMeansCL
+if /i not "%PF_denoiser%"=="none" set "PF_denoiser=knlm"
+if not defined PF_grain_strength set "PF_grain_strength=100"
+if not defined PF_knlm_remove set "PF_knlm_remove=80"
 exit /b 0
 
 :dn_text_global
-set "DN_GLOBAL=hqdn3d [CPU]"
-if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="1" set "DN_GLOBAL=KNLMeansCL [GPU %KNLM_DEVICE%, VapourSynth]  - workflow 4 and anime keep hqdn3d / none"
-if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="0" set "DN_GLOBAL=hqdn3d [CPU] - VapourSynth is not ready: !VS_NOTE!"
+set "DN_GLOBAL=none"
+if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="1" set "DN_GLOBAL=KNLMeansCL [GPU %KNLM_DEVICE%, VapourSynth]  - workflow 4 keeps hqdn3d, anime gets none"
+if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="0" set "DN_GLOBAL=[NOT READY] KNLMeansCL needs VapourSynth: !VS_NOTE!  - only workflow 4, anime and denoiser none can run"
 exit /b 0
 
 :now_unix
