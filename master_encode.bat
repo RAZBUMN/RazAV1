@@ -1,22 +1,19 @@
 @echo off
 if /i "%~1"=="--audio-worker" goto :audio_worker
-if /i "%~1"=="--install-sendto" goto :install_sendto
+if /i "%~1"=="--audio-worker2" goto :audio_worker2
 setlocal disabledelayedexpansion
 title RazAV1
 set "JOB_FILE="
 if /i "%~1"=="--job" set "JOB_FILE=%~2"
 
-REM NOTE: file names containing an exclamation mark are not supported. They are skipped with a message.
-REM Drop files or folders on this script for the console menus, or use "RazAV1.cmd" for the window.
+REM The engine of the RazAV1 window. RazAV1.cmd opens the window, which writes a job and runs this
+REM script with --job. File names containing an exclamation mark are not supported.
 REM bin, tables and vs folders next to this script are used first [portable pack].
-REM v7: KNLMeansCL calibrates itself against the hqdn3d levels, probes get a quality score, the window shows this output.
 
-set "VER=v1.1.0"
+set "VER=v1.1.1"
 set "SELF=%~f0"
 set "HERE=%~dp0"
 set "HELPER=%~dp0av1_helper.ps1"
-set "PRESETS=%~dp0presets.ini"
-set "LAST_INI=%~dp0last_settings.ini"
 set "CONFIG=%~dp0av1_config.ini"
 set "OLD_CP="
 for /f "tokens=2 delims=:." %%c in ('chcp') do set "OLD_CP=%%c"
@@ -33,10 +30,8 @@ set "KNLM_DEVICE=0"
 set "AUTO_WAIT=60"
 set "PREF_LANG=eng"
 set "DEFAULT_PROFILE=RAZ Triangle"
-REM CPU mode: max = AboveNormal + EcoQoS off + all cores, normal = EcoQoS off, low = BelowNormal
+REM CPU mode: max = AboveNormal + EcoQoS off + all cores, normal = EcoQoS off, low = BelowNormal [the job sets it]
 set "CPU_MODE=max"
-REM When the whole queue is done: none, sleep or shutdown
-set "WHEN_DONE=none"
 REM Extra helper options for the adaptive plan, for example: -Gain 4 -MinSeg 10
 set "PLAN_EXTRA="
 REM Score every probe against the source [VMAF, or SSIM when ffmpeg has no libvmaf]: 1 = on, 0 = off
@@ -66,54 +61,19 @@ if not exist "%DIR_TABLES%\" mkdir "%DIR_TABLES%" >nul 2>&1
 if exist "%HERE%vs\vspipe.exe" set "VSPIPE=%HERE%vs\vspipe.exe"
 if exist "%HERE%vs\vspipe.bat" set "VSPIPE=%HERE%vs\vspipe.bat"
 
-REM ==================================================================
-REM Collect the queue: every file or folder dropped on the script
-REM ==================================================================
-set /a QN=0
-if defined JOB_FILE goto :collected
-:collect
-if "%~1"=="" goto :collected
-set "QATTR=-"
-for %%A in ("%~1") do set "QATTR=%%~aA-"
-if /i "%QATTR:~0,1%"=="d" (
-    for %%F in ("%~1\*.mkv" "%~1\*.mp4" "%~1\*.m4v" "%~1\*.m2ts" "%~1\*.ts" "%~1\*.mov" "%~1\*.avi" "%~1\*.webm") do call :queue_add "%%~fF" folder
-) else (
-    call :queue_add "%~f1" file
-)
-shift
-goto :collect
-:collected
-
+if defined JOB_FILE if exist "%JOB_FILE%" goto :have_job
+echo RazAV1 runs from its window: open RazAV1.cmd next to this script.
+pause
+exit /b 1
+:have_job
 setlocal enabledelayedexpansion
-set "GUI_MODE=0"
-if defined JOB_FILE call "%JOB_FILE%"
-
-if %QN% GTR 0 goto :have_queue
-cls
-echo ====================================================================
-echo           RAZAV1 %VER%
-echo ====================================================================
-echo No video files were given.
-echo Drop one or more video files, or a whole folder, onto this script.
-echo.
-echo  [S] Add "RazAV1" to the right-click Send To menu
-echo  [Q] Quit
-choice /c SQ /n /m "Select: "
-if errorlevel 2 exit /b 1
-goto :install_sendto
-:have_queue
+set "QN=0"
+call "%JOB_FILE%"
+if "%QN%"=="0" exit /b 0
 
 REM ------------------------------------------------------------------
-REM Pre-flight checks
+REM Pre-flight checks [the encoder is checked per file: every file names its own]
 REM ------------------------------------------------------------------
-REM Jobs from the window name an encoder per file and are checked file by file
-if defined JOB_FILE goto :svt_checked
-if not exist "%SVT_EXE%" (
-    echo [ERROR] SvtAv1EncApp.exe not found at: "%SVT_EXE%"
-    pause
-    exit /b 1
-)
-:svt_checked
 if not exist "%HELPER%" (
     echo [ERROR] av1_helper.ps1 must sit next to this script:
     echo         "%HELPER%"
@@ -132,8 +92,8 @@ set "HAS_ZSCALE=1"
 ffmpeg -hide_banner -filters 2>nul | findstr /c:" zscale " >nul
 if errorlevel 1 set "HAS_ZSCALE=0"
 
-REM VapourSynth with KNLMeansCL [GPU denoise]. 1.1: denoising is GPU-only; without VapourSynth a file that
-REM needs denoising stops with a clear reason [workflow 4 keeps hqdn3d, its tonemap runs in ffmpeg].
+REM VapourSynth with KNLMeansCL [GPU denoise]. Denoising is GPU-only; without VapourSynth a file that
+REM needs denoising stops with a clear reason.
 set "HAS_VS=0"
 set "VS_EXE="
 set "VS_NOTE=not checked"
@@ -145,8 +105,6 @@ for /f "usebackq tokens=1,* delims=|" %%A in (`powershell -NoProfile -ExecutionP
         set "VS_NOTE=%%B"
     )
 )
-call :load_profile "%DEFAULT_PROFILE%"
-
 set "WFN_1=1080p Movie"
 set "WFN_2=1080p TV Episode"
 set "WFN_3=4K SDR to 1080p"
@@ -154,198 +112,14 @@ set "WFN_4=4K HDR to 1080p SDR"
 set "WFN_5=Anime"
 set "WFN_6=4K SDR to 4K SDR"
 set "WFN_7=4K HDR to 4K HDR10"
-set "GRN_S_1=Static, no grain"
-set "GRN_S_2=Static, ISO200 grain"
-set "GRN_S_3=Static, ISO400 grain"
-set "GRN_S_4=Static, ISO800 grain"
-set "GRN_A_1=Adaptive"
-set "GRN_A_2=Adaptive, light grain"
-set "GRN_A_3=Adaptive, medium grain"
-set "GRN_A_4=Adaptive, heavy grain"
 
-set "RUN_ID=%RANDOM%%RANDOM%"
-set "RUN_FLAG=%TEMP%\av1_run_%RUN_ID%.flag"
-set "WATCH_INFO=%TEMP%\av1_watch_%RUN_ID%.txt"
-set "VID_PROG=%TEMP%\av1_vprog_%RUN_ID%.txt"
-set "RESULTS=%TEMP%\av1_results_%RUN_ID%.txt"
-set "STATUS_FILE="
-set "STOP_FILE="
-if not defined JOB_DIR goto :runfiles_done
 set "RUN_FLAG=%JOB_DIR%\run.flag"
 set "WATCH_INFO=%JOB_DIR%\watch.txt"
 set "VID_PROG=%JOB_DIR%\vprog.txt"
 set "RESULTS=%JOB_DIR%\results.txt"
 set "STATUS_FILE=%JOB_DIR%\status.txt"
 set "STOP_FILE=%JOB_DIR%\stop.flag"
-:runfiles_done
-set "UNATTENDED=0"
-if %QN% GTR 1 set "UNATTENDED=1"
-if "%GUI_MODE%"=="1" set "UNATTENDED=1"
 
-REM ------------------------------------------------------------------
-REM Presets and last settings
-REM ------------------------------------------------------------------
-if exist "%PRESETS%" goto :presets_ready
->"%PRESETS%" echo # One preset per line: name^|workflow^|mode^|grain^|crf^|subs      [up to 9 presets]
->>"%PRESETS%" echo # workflow: 1=1080p movie 2=1080p TV 3=4K SDR to 1080p 4=4K HDR to 1080p SDR 5=anime 6=4K SDR to 4K 7=4K HDR to 4K HDR10
->>"%PRESETS%" echo # mode: 1=static 2=adaptive     subs: 1=keep 0=drop
->>"%PRESETS%" echo # grain, static: 1=none 2=ISO200 3=ISO400 4=ISO800     grain, adaptive: 2=light 3=medium 4=heavy
->>"%PRESETS%" echo 35mm Movie, adaptive^|1^|2^|3^|30^|0
->>"%PRESETS%" echo TV Episode^|2^|1^|2^|26^|0
->>"%PRESETS%" echo Anime, subs kept^|5^|1^|1^|26^|1
->>"%PRESETS%" echo 4K HDR to 1080p SDR, adaptive^|4^|2^|3^|30^|0
->>"%PRESETS%" echo 4K HDR to 4K HDR10, adaptive^|7^|2^|3^|30^|0
-:presets_ready
-
-set /a PN=0
-for /f "usebackq eol=# tokens=1-6 delims=|" %%A in ("%PRESETS%") do (
-    if !PN! LSS 9 (
-        set /a PN+=1
-        set "P!PN!_NAME=%%A"
-        set "P!PN!_SRC=%%B"
-        set "P!PN!_MODE=%%C"
-        set "P!PN!_GRAIN=%%D"
-        set "P!PN!_CRF=%%E"
-        set "P!PN!_SUBS=%%F"
-    )
-)
-
-set "L_SRC="
-if exist "%LAST_INI%" for /f "usebackq eol=# tokens=1-6 delims=|" %%A in ("%LAST_INI%") do (
-    set "L_SRC=%%B"
-    set "L_MODE=%%C"
-    set "L_GRAIN=%%D"
-    set "L_CRF=%%E"
-    set "L_SUBS=%%F"
-)
-
-if "%GUI_MODE%"=="1" goto :run_queue
-
-set "FIRST=!Q_1!"
-for %%I in ("!FIRST!") do set "FIRST_NAME=%%~nI"
-set "SI_SRC=!FIRST!"
-call :srcinfo
-
-REM ------------------------------------------------------------------
-REM Start screen: last settings, presets or manual
-REM ------------------------------------------------------------------
-:start_screen
-cls
-echo ====================================================================
-echo           RAZAV1 %VER%
-echo ====================================================================
-if %QN% EQU 1 (
-    echo Input:    "!FIRST_NAME!"
-) else (
-    echo Queue:    %QN% files, first: "!FIRST_NAME!"
-)
-echo Source:   !SI_TEXT!
-echo           suggested workflow: !SI_SUGGEST!. !WFN_%SI_SUGGEST%!
-echo.
-set "KEYS="
-if defined L_SRC (
-    call :describe !L_SRC! !L_MODE! !L_GRAIN! !L_CRF! !L_SUBS!
-    echo  [R] Last settings
-    echo        !DESC!
-    set "KEYS=R"
-)
-for /l %%i in (1,1,%PN%) do (
-    call :describe !P%%i_SRC! !P%%i_MODE! !P%%i_GRAIN! !P%%i_CRF! !P%%i_SUBS!
-    echo  [%%i] !P%%i_NAME!
-    echo        !DESC!
-    set "KEYS=!KEYS!%%i"
-)
-echo  [M] Choose everything by hand
-set "KEYS=!KEYS!M"
-echo.
-if defined L_SRC (
-    choice /c !KEYS! /n /t %AUTO_WAIT% /d R /m "Select [R is picked in %AUTO_WAIT% s]: "
-) else (
-    choice /c !KEYS! /n /m "Select: "
-)
-set /a KI=%errorlevel%-1
-if %KI% LSS 0 goto :start_screen
-for %%i in (!KI!) do set "K=!KEYS:~%%i,1!"
-
-if /i "!K!"=="M" (
-    call :menu_defaults L
-    call :menu_manual
-    goto :settings_chosen
-)
-if /i "!K!"=="R" (
-    set "S_SRC=!L_SRC!"
-    set "S_MODE=!L_MODE!"
-    set "S_GRAIN=!L_GRAIN!"
-    set "S_CRF=!L_CRF!"
-    set "S_SUBS=!L_SUBS!"
-    goto :settings_chosen
-)
-set "S_SRC=!P%K%_SRC!"
-set "S_MODE=!P%K%_MODE!"
-set "S_GRAIN=!P%K%_GRAIN!"
-set "S_CRF=!P%K%_CRF!"
-set "S_SUBS=!P%K%_SUBS!"
-
-:settings_chosen
-call :validate
-
-REM ------------------------------------------------------------------
-REM Ready screen: one last look, then everything runs on its own
-REM ------------------------------------------------------------------
-:go_screen
-call :describe %S_SRC% %S_MODE% %S_GRAIN% %S_CRF% %S_SUBS%
-set "SI_SRC=!FIRST!"
-set "SRC=%S_SRC%"
-call :effective_wf
-call :cpu_text
-cls
-echo ====================================================================
-echo           RAZAV1 %VER% - READY
-echo ====================================================================
-echo Settings:   !DESC!
-if %QN% EQU 1 (
-    echo Input:      "!FIRST_NAME!"
-) else (
-    echo Queue:      %QN% files - each gets its own crop, plan and audio pick, no questions in between
-)
-echo Profile:    !PF_name!  [preset !PF_preset!, dark-scene QP bias !PF_luma_bias!, QM !PF_enable_qm!]
-call :dn_text_global
-echo Denoiser:   !DN_GLOBAL!
-echo CPU mode:   !CPU_TEXT!
-echo When done:  !WHEN_DONE!
-if defined WF_FAIL echo [WARNING] First file: !WF_FAIL!
-if defined WF_NOTE echo [NOTE] First file: !WF_NOTE!
-echo.
-echo  [G] Go   [M] Change settings   [P] CPU mode   [D] When done   [N] Denoiser
-choice /c GMPDN /n /t %AUTO_WAIT% /d G /m "Select [G is picked in %AUTO_WAIT% s]: "
-if errorlevel 5 goto :go_cycle_dn
-if errorlevel 4 goto :go_cycle_done
-if errorlevel 3 goto :go_cycle_cpu
-if errorlevel 2 goto :go_manual
-goto :go_start
-
-:go_cycle_done
-if /i "%WHEN_DONE%"=="none" (set "WHEN_DONE=sleep") else if /i "%WHEN_DONE%"=="sleep" (set "WHEN_DONE=shutdown") else (set "WHEN_DONE=none")
-goto :go_screen
-
-:go_cycle_dn
-if /i "%PF_denoiser%"=="knlm" (set "PF_denoiser=none") else (set "PF_denoiser=knlm")
-goto :go_screen
-
-:go_cycle_cpu
-if /i "%CPU_MODE%"=="max" (set "CPU_MODE=normal") else if /i "%CPU_MODE%"=="normal" (set "CPU_MODE=low") else (set "CPU_MODE=max")
-goto :go_screen
-
-:go_manual
-call :menu_defaults S
-call :menu_manual
-call :validate
-goto :go_screen
-
-:go_start
->"%LAST_INI%" echo Last^|%S_SRC%^|%S_MODE%^|%S_GRAIN%^|%S_CRF%^|%S_SUBS%
-
-:run_queue
 REM CPU enforcer and window-title progress run in the background for the whole queue
 type nul >"%RUN_FLAG%"
 start "" /b powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%HELPER%" -Mode watch -FlagFile "%RUN_FLAG%" -InfoFile "%WATCH_INFO%" -ProgressFile "%VID_PROG%" -CpuMode %CPU_MODE%
@@ -386,22 +160,9 @@ if exist "%RESULTS%" for /f "usebackq tokens=1-4 delims=|" %%A in ("%RESULTS%") 
     )
 )
 echo ====================================================================
-if not "%GUI_MODE%"=="1" if exist "%RESULTS%" del "%RESULTS%" >nul 2>&1
 powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode notify -Title "RazAV1 %VER%" -Text "%N_OK% finished, %N_FAIL% failed, %N_SKIP% skipped" >nul 2>&1
-
-if /i "%WHEN_DONE%"=="none" goto :run_end
-echo.
-choice /c YN /t %AUTO_WAIT% /d Y /m "%WHEN_DONE% in %AUTO_WAIT% s. Press N to cancel"
-if errorlevel 2 goto :run_end
-if /i "%WHEN_DONE%"=="shutdown" (
-    shutdown /s /t 30 /c "RazAV1 finished. Run: shutdown /a to cancel."
-    exit /b 0
-)
-powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode power -Action sleep
-:run_end
+REM sleep or shut down when the queue is done: the window runs that countdown, with a Cancel button
 if defined OLD_CP chcp %OLD_CP% >nul
-if "%GUI_MODE%"=="1" exit /b 0
-pause
 exit /b 0
 
 
@@ -417,7 +178,6 @@ if not exist "%STOP_FILE%" goto :pf_not_stopped
 >>"%RESULTS%" echo(SKIP^|!INPUT!^|stopped before it started
 exit /b 0
 :pf_not_stopped
-if not defined JOB_DIR goto :pf_item_loaded
 REM v1: never encode with blank settings. A missing or unreadable settings file stops this file.
 set "S_SRC="
 if not exist "%JOB_DIR%\item_%QI%.cmd" goto :pf_item_missing
@@ -456,6 +216,11 @@ if /i "%PF_audio_format%"=="copy" set "RAW_AUDIO=!OUTDIR!!BASENAME!_temp_audio.m
 set "PREVIEW_REEL=!OUTDIR!!BASENAME!_preview_reel.mkv"
 set "AUDIO_STATUS=!OUTDIR!!BASENAME!_audio.status"
 set "AUDIO_PROG=!OUTDIR!!BASENAME!_audio.progress"
+REM 1.1.1-rc5: the optional second audio track [its own file, status and progress]
+set "RAW_AUDIO2=!OUTDIR!!BASENAME!_temp_audio2.opus"
+set "AUDIO2_STATUS=!OUTDIR!!BASENAME!_audio2.status"
+set "AUDIO2_PROG=!OUTDIR!!BASENAME!_audio2.progress"
+set "A2_ON=0"
 set "RESUME_FILE=!OUTDIR!!BASENAME!_resume.txt"
 set "ADAPT_DIR=!OUTDIR!!BASENAME!_plan"
 if not exist "!ADAPT_DIR!\plan.csv" if exist "!OUTDIR!!BASENAME!_v4.2_plan\plan.csv" set "ADAPT_DIR=!OUTDIR!!BASENAME!_v4.2_plan"
@@ -495,8 +260,9 @@ for /f "tokens=*" %%a in ('ffprobe -v error -show_entries "format=duration" -of 
 echo %TOTAL_SEC%|findstr /r "^[0-9][0-9]*\.*[0-9]*$" >nul
 if errorlevel 1 set "TOTAL_SEC=7200"
 
+REM 1.1.1: the item file carries what the window read from the source; ffprobe only runs without it
 set "SI_SRC=!INPUT!"
-call :srcinfo
+if not defined SI_TEXT call :srcinfo
 set "SRC=%S_SRC%"
 call :effective_wf
 echo    - Source: !SI_TEXT!
@@ -517,11 +283,8 @@ set "RESUME=0"
 if exist "!RESUME_FILE!" if exist "!RAW_VIDEO!" set "RESUME=1"
 if "%RESUME%"=="0" goto :pf_fresh
 echo.
-echo A finished video stream from an earlier run was found:
+echo A finished video stream from an earlier run was found and is kept [only audio and mux are redone]:
 echo    "!RAW_VIDEO!"
-if "%UNATTENDED%"=="1" goto :pf_resume
-choice /c YN /t %AUTO_WAIT% /d Y /m "Keep it and only redo audio and mux [Y], or start over [N]"
-if errorlevel 2 goto :pf_fresh_clean
 goto :pf_resume
 
 :pf_fresh_clean
@@ -532,12 +295,16 @@ goto :pf_normal
 
 :pf_resume
 set "FINAL_OUTPUT="
+set "AUD2_IDX="
+set "AUD2_LANG="
 < "%RESUME_FILE%" (
     set /p "FINAL_OUTPUT="
     set /p "FPS="
     set /p "AUD_IDX="
     set /p "AUD_LANG="
     set /p "ENC_NOTE="
+    set /p "AUD2_IDX="
+    set /p "AUD2_LANG="
 )
 if not defined FINAL_OUTPUT goto :pf_fresh_clean
 set "LOG=!FINAL_OUTPUT:~0,-4!.log"
@@ -545,6 +312,8 @@ set "LOG=!FINAL_OUTPUT:~0,-4!.log"
 call :now_unix T0
 set "TV=!T0!"
 call :audio_topology
+call :audio2_setup
+call :audio2_resume
 set "AUDIO_OK=0"
 set "AST=1"
 if exist "%AUDIO_STATUS%" if exist "%RAW_AUDIO%" set /p AST=<"%AUDIO_STATUS%"
@@ -557,6 +326,7 @@ echo.
 echo [4/6] Encoding audio...
 title [!QI!/!QN!] Audio - !BASENAME!
 if exist "%RAW_AUDIO%" del "%RAW_AUDIO%" >nul 2>&1
+del "%RAW_AUDIO%.loud*" >nul 2>&1
 call :audio_encode
 goto :pf_audio_check
 
@@ -564,14 +334,14 @@ goto :pf_audio_check
 REM ------------------------------------------------------------------
 REM Audio track and topology
 REM ------------------------------------------------------------------
-if "%AUD_FIXED%"=="1" goto :pf_aud_fixed
-call :pick_audio
-:pf_aud_fixed
+REM the window picks the audio track [AUD_IDX, AUD_LANG in the item file]
+if not defined AUD_IDX set "AUD_IDX=-1"
 if "%AUD_IDX%"=="-1" (
     set "FAIL_REASON=The file has no audio track."
     goto :pf_fail
 )
 call :audio_topology
+call :audio2_setup
 
 REM 1.1: the audio only needs the source and its settings, so it starts now, while the crop scan,
 REM plan and probes leave CPU time free. It is then done before the video instead of after it.
@@ -581,11 +351,25 @@ set "FILE_OK=0"
 if "%ANALYSE_ONLY%"=="1" goto :pf_audio_early_done
 if exist "%AUDIO_STATUS%" del "%AUDIO_STATUS%" >nul 2>&1
 if exist "%RAW_AUDIO%" del "%RAW_AUDIO%" >nul 2>&1
+del "%RAW_AUDIO%.loud*" >nul 2>&1
 if exist "%AUDIO_PROG%" del "%AUDIO_PROG%" >nul 2>&1
+call :audio2_clean
 start "" /b cmd /c call "%SELF%" --audio-worker
+if "%A2_ON%"=="1" start "" /b cmd /c call "%SELF%" --audio-worker2
 set "AUDIO_EARLY=1"
 echo    - Audio encode started in the background [track %AUD_IDX%, !AUDIO_TEXT!].
+if "%A2_ON%"=="1" echo    - Second audio track started next to it [track %AUD2_IDX% !AUD2_LANG!, !AUDIO2_TEXT!].
 :pf_audio_early_done
+
+REM 1.1.1: the VapourSynth index of the source is built in the background from here, next to the crop scan
+REM and the plan, instead of inside them. :index_wait holds the first VapourSynth step until it is done.
+set "INDEX_BG=0"
+if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="1" if not "%SRC%"=="5" set "INDEX_BG=1"
+if "%INDEX_BG%"=="1" (
+    if not exist "!ADAPT_DIR!" mkdir "!ADAPT_DIR!" >nul 2>&1
+    if exist "!ADAPT_DIR!\index.done" del "!ADAPT_DIR!\index.done" >nul 2>&1
+    start "" /b powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%HELPER%" -Mode index -Source "%INPUT%" -WorkDir "!ADAPT_DIR!" -Vspipe "%VS_EXE%"
+)
 
 REM ------------------------------------------------------------------
 REM Analysis: frame rate, letterbox crop
@@ -723,6 +507,16 @@ if defined PF_resize if not "%SRC%"=="4" if %SRC_W% GTR %PF_resize% set "TARGET_
 if defined TARGET_W set "BASE_SCALE=scale=%TARGET_W%:-2:flags=lanczos,"
 if "%TARGET_W%"=="1280" set "TAG_SRC=!TAG_SRC!_720p"
 if "%TARGET_W%"=="1920" if not "%SRC%"=="3" set "TAG_SRC=!TAG_SRC!_1080p"
+REM Output width for VapourSynth and the grain measurement [0 = as the source]
+set "SCALE_W=0"
+if "%SRC%"=="3" set "SCALE_W=1920"
+if "%SRC%"=="4" set "SCALE_W=1920"
+if defined TARGET_W set "SCALE_W=%TARGET_W%"
+REM rc9: workflow 4 tonemaps HDR to SDR inside VapourSynth [Hable, as ffmpeg's tonemap filter], so it gets
+REM KNLMeansCL and the measured plan like every other workflow. ffmpeg keeps its own tonemap [BASE_SCALE]
+REM for the scene and grain scan, and for denoiser none.
+set "TM_ARG=-Tonemap 0"
+if "%SRC%"=="4" set "TM_ARG=-Tonemap 1 -HdrKind %SI_KIND% -Cll "%SI_CLL%" -Mdcv "%SI_MDCV%""
 
 REM HDR passthrough: BT.2020 + PQ [or HLG] tags plus the source's mastering display and light levels
 if not "%SRC%"=="7" goto :pf_color_done
@@ -739,15 +533,15 @@ if not "!SI_MDCV!"=="-" set HDR_OPTS=!HDR_OPTS! --mastering-display "!SI_MDCV!"
 if not "!SI_CLL!"=="-" set HDR_OPTS=!HDR_OPTS! --content-light !SI_CLL!
 :pf_color_done
 
-REM 1.1: GPU-only denoising. Without VapourSynth only workflow 4 [hqdn3d in ffmpeg], anime and denoiser
-REM none can run, so the file stops here with the reason instead of falling back to the CPU.
-if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="0" if not "%SRC%"=="4" if not "%SRC%"=="5" (
+REM GPU-only denoising: without VapourSynth only anime and denoiser none can run, so the file stops here
+REM with the reason instead of falling back to the CPU.
+if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="0" if not "%SRC%"=="5" (
     set "FAIL_REASON=KNLMeansCL [GPU denoise] needs VapourSynth, which is not ready: !VS_NOTE!. Install it in Setup and updates, or set the denoiser to None."
     goto :pf_fail
 )
 
-REM 1.1: denoise levels 0-9 on one ladder; the grain choice 1-4 is the classic level 1-4 = level 5, 6, 7, 8.
-REM It sets the static strength and the baseline of the film-relative plan; the measured plan does not need it.
+REM Denoise levels 0-9 on one ladder; the grain choice 1-4 sets level 5, 6, 7 or 8. It is the static strength
+REM and the baseline of the film-relative plan; the measured plan does not need it.
 set "LEVEL9=7"
 if "%S_GRAIN%"=="1" set "LEVEL9=5"
 if "%S_GRAIN%"=="2" set "LEVEL9=6"
@@ -757,19 +551,10 @@ REM 1.1 grain amount: percent of the removed grain that is put back [100 = all o
 set "GRAIN_PCT=%PF_grain_strength%"
 if not defined GRAIN_PCT set "GRAIN_PCT=100"
 
-REM HQDN3D strength per grain profile [workflow 4 only since 1.1; anime gets none, and so does denoiser=none]
-set "DENOISE="
-if /i "%PF_denoiser%"=="none" goto :pf_dn_none
-if not "%SRC%"=="5" (
-    if "%S_GRAIN%"=="1" set "DENOISE=,hqdn3d=1.5:1.2:2.5:2.0"
-    if "%S_GRAIN%"=="2" set "DENOISE=,hqdn3d=2.2:1.8:3.5:2.7"
-    if "%S_GRAIN%"=="3" set "DENOISE=,hqdn3d=3.0:2.5:4.5:3.5"
-    if "%S_GRAIN%"=="4" set "DENOISE=,hqdn3d=5.0:4.0:7.0:5.5"
-)
-:pf_dn_none
-
-set "VFILTER=%CROP_FILTER%%BASE_SCALE%format=yuv420p10le%DENOISE%"
+REM ffmpeg's own filter chain: used for the encode only without a denoiser [denoiser none, anime], and as
+REM the reference picture of the scans and the quality score
 set "VF_PRE=%CROP_FILTER%%BASE_SCALE%format=yuv420p10le"
+set "VFILTER=%VF_PRE%"
 
 REM Film grain: pick the table that matches the final canvas size [and HDR, for workflow 7]
 set "TABLE="
@@ -822,10 +607,7 @@ set "BASE_LEVEL=%LEVEL9%"
 REM 1.1: with KNLMeansCL and the film's grain measured, every scene's strength and grain come from that
 REM measurement [the measured plan]; otherwise the film-relative plan of 1.0 is used
 set "MODEL=0"
-if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="1" if not "%SRC%"=="4" if /i "%PF_knlm_h%"=="auto" set "MODEL=1"
-set "SCALE_W=0"
-if "%SRC%"=="3" set "SCALE_W=1920"
-if defined TARGET_W set "SCALE_W=%TARGET_W%"
+if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="1" if /i "%PF_knlm_h%"=="auto" set "MODEL=1"
 set "PLAN_CSV=!ADAPT_DIR!\plan.csv"
 set "PLAN_TABLE=!ADAPT_DIR!\grain_timed.tbl"
 set "PRE_FILTER=%CROP_FILTER%%BASE_SCALE%null"
@@ -840,17 +622,27 @@ if exist "!PLAN_CSV!" findstr /b /c:"start,end,noise,level9,iso_table" "!PLAN_CS
     del "!PLAN_CSV!" >nul 2>&1
     del "!ADAPT_DIR!\plan_original.csv" >nul 2>&1
 )
+REM 1.1.1: a measured plan from before the rc3 grain measurement is analysed again, so its tables get the shape
+if exist "!PLAN_CSV!" if "%MODEL%"=="1" findstr /b /c:"key=cal7" "!ADAPT_DIR!\knlm_calibration.txt" >nul 2>&1 || (
+    echo    - The earlier plan was made before the new grain measurement; analysing again [the scene scan is reused].
+    del "!PLAN_CSV!" >nul 2>&1
+    del "!ADAPT_DIR!\plan_original.csv" >nul 2>&1
+)
+REM rc8: plans from before rc8 [level 9, spike taming] or made with another removal share are analysed again
+if exist "!PLAN_CSV!" if "%MODEL%"=="1" findstr /x /c:"share=%PF_knlm_remove%" "!ADAPT_DIR!\plan_rc8.txt" >nul 2>&1 || (
+    echo    - The earlier plan was made by an older version or with another removal share; analysing again [the scene scan is reused].
+    del "!PLAN_CSV!" >nul 2>&1
+    del "!ADAPT_DIR!\plan_original.csv" >nul 2>&1
+)
 if not exist "!PLAN_CSV!" goto :pf_adapt_analyze
-echo An earlier plan for this film exists:
+echo An earlier plan for this film is reused [Edit grain plan in the window changes it]:
 echo    "!PLAN_CSV!"
-if "%UNATTENDED%"=="1" goto :pf_adapt_review
-choice /c YN /t %AUTO_WAIT% /d Y /m "Reuse it [Y] or analyse again [N] [Y is picked in %AUTO_WAIT% s]"
-if errorlevel 2 goto :pf_adapt_analyze
 goto :pf_adapt_review
 
 :pf_adapt_analyze
 title [!QI!/!QN!] Adaptive analysis - !BASENAME!
 set "MODEL_ARG="
+if "%MODEL%"=="1" call :index_wait
 if "%MODEL%"=="1" call :grain_model
 if "%MODEL%"=="1" set "MODEL_ARG=-Model "!ADAPT_DIR!\knlm_calibration.txt" -KnlScale %PF_knlm_scale% -Remove %PF_knlm_remove%"
 set "ST_STAGE=adaptive"
@@ -861,30 +653,23 @@ if errorlevel 1 goto :pf_adapt_failed
 :pf_adapt_review
 powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode summary -WorkDir "%ADAPT_DIR%"
 if errorlevel 1 goto :pf_adapt_failed
-if "%UNATTENDED%"=="1" goto :pf_adapt_accept
-echo.
-choice /c AES /t %AUTO_WAIT% /d A /m "[A]ccept the plan, [E]dit plan.csv in Notepad, or use [S]tatic settings [A is picked in %AUTO_WAIT% s]"
-if errorlevel 3 goto :pf_adapt_static
-if errorlevel 2 goto :pf_adapt_edit
-goto :pf_adapt_accept
 
-:pf_adapt_edit
-start /wait notepad "%PLAN_CSV%"
-goto :pf_adapt_review
-
-:pf_adapt_accept
-powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode build -WorkDir "%ADAPT_DIR%" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR% -GrainPct %GRAIN_PCT%
+REM 1.1.1: a measured plan's tables get the grain shape saved with the film's measurement
+set "BUILD_MODEL="
+REM rc8: with the removal share and the low-light protection, the grain put back in dark tones is lowered by
+REM what the protection keeps there
+set "BUILD_LL=0.35"
+if "%PF_knlm_lowlight%"=="0" set "BUILD_LL=0"
+if "%MODEL%"=="1" set "BUILD_MODEL=-Model "%ADAPT_DIR%\knlm_calibration.txt" -Remove %PF_knlm_remove% -LowLight !BUILD_LL!"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode build -WorkDir "%ADAPT_DIR%" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR% -GrainPct %GRAIN_PCT% !BUILD_MODEL!
 if errorlevel 1 goto :pf_adapt_failed
-set "HQ0="
-for /f "tokens=1,2,3*" %%A in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode lookup -WorkDir "%ADAPT_DIR%" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR% -GrainPct %GRAIN_PCT% -At 0 -Length 0') do set "HQ0=%%C"
-if not defined HQ0 goto :pf_adapt_failed
+if not exist "!PLAN_TABLE!" goto :pf_adapt_failed
 set "TAG_GRAIN=%TAG_GRAIN%-Adaptive"
 goto :pf_adapt_done
 
 :pf_adapt_failed
 echo.
 echo [WARNING] The adaptive plan failed. Falling back to static settings.
-:pf_adapt_static
 set "ADAPT=0"
 echo    - Using static denoise and grain settings.
 :pf_adapt_done
@@ -903,21 +688,16 @@ goto :pf_end
 :pf_full_run
 
 REM ------------------------------------------------------------------
-REM Denoiser: KNLMeansCL on the GPU through VapourSynth [hqdn3d in ffmpeg for workflow 4 only]
+REM Denoiser: KNLMeansCL on the GPU through VapourSynth
 REM ------------------------------------------------------------------
 set "USE_VS=0"
 if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="1" set "USE_VS=1"
-if "%SRC%"=="4" set "USE_VS=0"
 if "%SRC%"=="5" set "USE_VS=0"
-set "DN_TEXT=hqdn3d [CPU] - the tonemap workflow uses hqdn3d"
+set "DN_TEXT=none"
 if "%SRC%"=="5" set "DN_TEXT=none [anime]"
-if /i "%PF_denoiser%"=="none" set "DN_TEXT=none"
 if not "%USE_VS%"=="1" goto :pf_vpy_done
 if not exist "!ADAPT_DIR!" mkdir "!ADAPT_DIR!" >nul 2>&1
 set "VPY=!ADAPT_DIR!\encode.vpy"
-set "SCALE_W=0"
-if "%SRC%"=="3" set "SCALE_W=1920"
-if defined TARGET_W set "SCALE_W=%TARGET_W%"
 set "VPY_PLAN="
 if "%ADAPT%"=="1" set "VPY_PLAN=-PlanDir "!ADAPT_DIR!""
 REM 1.1: one fixed ladder of strengths; the window's GPU strength is already in a measured plan's levels
@@ -928,17 +708,26 @@ set "VPY_PROTECT=0.5"
 if "%PF_knlm_protect%"=="0" set "VPY_PROTECT=0"
 set "VPY_SKIN=0.4"
 if "%PF_knlm_skin%"=="0" set "VPY_SKIN=0"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode vpy -Source "%INPUT%" -OutFile "%VPY%" -Fps "%FPS%" -CropBox "%CROP_BOX%" -ScaleW %SCALE_W% -Denoiser knlm -HList ladder -KnlScale %VPY_SCALE% -Protect %VPY_PROTECT% -Skin %VPY_SKIN% -ChromaH %PF_knlm_chroma% -KnlD %PF_knlm_d% -KnlA %PF_knlm_a% -DeviceId %KNLM_DEVICE% -Level %LEVEL9% %VPY_PLAN% >nul
+REM 1.1.1: low-light protection [dim areas keep part of the source, luma and colour]
+set "VPY_LOWLIGHT=0.35"
+if "%PF_knlm_lowlight%"=="0" set "VPY_LOWLIGHT=0"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode vpy -Source "%INPUT%" -OutFile "%VPY%" -Fps "%FPS%" -CropBox "%CROP_BOX%" -ScaleW %SCALE_W% %TM_ARG% -Denoiser knlm -KnlScale %VPY_SCALE% -Protect %VPY_PROTECT% -Skin %VPY_SKIN% -LowLight %VPY_LOWLIGHT% -ChromaH %PF_knlm_chroma% -KnlD %PF_knlm_d% -KnlA %PF_knlm_a% -DeviceId %KNLM_DEVICE% -Level %LEVEL9% %VPY_PLAN% >nul
 if errorlevel 1 goto :pf_vs_failed
 echo.
-echo    - Preparing VapourSynth [indexes the source the first time, starts KNLMeansCL on GPU %KNLM_DEVICE%]...
+call :index_wait
+echo    - Preparing VapourSynth [starts KNLMeansCL on GPU %KNLM_DEVICE%]...
 set "ST_STAGE=indexing"
 call :status
 call "%VS_EXE%" --info "%VPY%" >nul 2>"%ADAPT_DIR%\vs_error.txt"
 if errorlevel 1 goto :pf_vs_failed
-set "DN_TEXT=KNLMeansCL [GPU %KNLM_DEVICE%, d=%PF_knlm_d% a=%PF_knlm_a%, chroma x%PF_knlm_chroma%, detail protection %VPY_PROTECT%, skin protection %VPY_SKIN%]"
+set "DN_TEXT=KNLMeansCL [GPU %KNLM_DEVICE%, d=%PF_knlm_d% a=%PF_knlm_a%, chroma x%PF_knlm_chroma%, detail protection %VPY_PROTECT%, skin protection %VPY_SKIN%, low-light protection %VPY_LOWLIGHT%]"
 if "%ADAPT%"=="1" if "%MODEL%"=="1" set "DN_TEXT=!DN_TEXT! - level per scene from its measured grain"
 if not "%ADAPT%"=="1" set "DN_TEXT=!DN_TEXT! - level %LEVEL9% x%VPY_SCALE%"
+REM rc3: a protection VapourSynth could not build is shown and logged, not skipped quietly
+set "VS_WARN="
+for /f "usebackq delims=" %%W in (`findstr /b /c:"RazAV1 warning:" "%ADAPT_DIR%\vs_error.txt" 2^>nul`) do if not defined VS_WARN set "VS_WARN=%%W"
+if defined VS_WARN echo    [WARNING] !VS_WARN!
+if defined VS_WARN set "DN_TEXT=!DN_TEXT! [!VS_WARN!; see vs_error.txt in the plan folder]"
 goto :pf_vpy_done
 :pf_vs_failed
 REM 1.1: no CPU fallback any more; the reason is in vs_error.txt
@@ -1020,6 +809,7 @@ echo SVT-AV1:  !SVT_BASE!
 echo Denoise:  !DN_TEXT!
 echo Video:    %FPS% fps, crop: !CROP_TEXT!
 echo Audio:    track %AUD_IDX% [!AUD_LANG!], !IN_CH! ch [!IN_LAYOUT!] to !AUDIO_LAYOUT!, !AUDIO_TEXT!
+if "%A2_ON%"=="1" echo Audio 2:  track %AUD2_IDX% [!AUD2_LANG!], !IN2_CH! ch [!IN2_LAYOUT!] to !AUDIO2_LAYOUT!, !AUDIO2_TEXT! [not the default track]
 if "%SRC%"=="7" echo HDR:      kept as !SI_KIND!, mastering !SI_MDCV!, MaxCLL,MaxFALL !SI_CLL!
 if "%ADAPT%"=="1" (
     if "%MODEL%"=="1" (
@@ -1053,6 +843,7 @@ if "%ADAPT%"=="1" (
     >>"%LOG%" echo(SVT:      !SVT_OPTS!
 )
 >>"%LOG%" echo(Audio:    track %AUD_IDX% [!AUD_LANG!], !IN_CH! ch [!IN_LAYOUT!] to !AUDIO_LAYOUT!, !AUDIO_TEXT!
+if "%A2_ON%"=="1" >>"%LOG%" echo(Audio 2:  track %AUD2_IDX% [!AUD2_LANG!], !IN2_CH! ch [!IN2_LAYOUT!] to !AUDIO2_LAYOUT!, !AUDIO2_TEXT! [not the default track]
 >>"%LOG%" echo(Subs:     !SUBS_TEXT!
 >>"%LOG%" echo(Denoise:  !DN_TEXT!
 if "%USE_VS%"=="1" >>"%LOG%" echo(KNLM:     !CAL_TEXT!
@@ -1068,11 +859,16 @@ set "ST_STAGE=probes"
 set "ST_DETAIL=0/0"
 call :status
 set "PROBE_DIR=%TEMP%\svt_probe_%RANDOM%%RANDOM%"
+REM 1.1.1-rc6: a user name with letters outside plain ASCII would break the probe paths for SVT-AV1
+set "ASC_CHK=!TEMP!"
+call :is_ascii ASC_CHK
+if "!IS_ASCII!"=="0" call :stage_dir
+if "!IS_ASCII!"=="0" if defined STAGE set "PROBE_DIR=!STAGE!\svt_probe_%RANDOM%%RANDOM%"
 mkdir "%PROBE_DIR%" >nul 2>&1
 set "PTS_FILE=%PROBE_DIR%\sample_points.txt"
 set "CONCAT_LIST=%PROBE_DIR%\concat_list.txt"
 set "PLAN_ARG="
-if "%ADAPT%"=="1" set "PLAN_ARG=-PlanDir "!ADAPT_DIR!""
+if "%ADAPT%"=="1" set "PLAN_ARG=-PlanDir "!ADAPT_DIR!" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR% -GrainPct %GRAIN_PCT%"
 if "%ADAPT%"=="0" if exist "!ADAPT_DIR!\cuts.txt" set "PLAN_ARG=-CutList "!ADAPT_DIR!\cuts.txt""
 set "CREDITS_AT=%TOTAL_SEC%"
 set "PROBE_INFO="
@@ -1105,9 +901,10 @@ set /a PROBE_FAIL=0
 set "PROBE_ERR=none"
 set /a PROBE_CS=0
 set /a PROBE_VOK=0
-for /f "usebackq tokens=1,2" %%T in ("%PTS_FILE%") do (
+REM 1.1.1: with a plan each line also carries the probe's level, ISO and grain table [no lookup per probe]
+for /f "usebackq tokens=1,2,3,4*" %%T in ("%PTS_FILE%") do (
     set /a SAMPLE_COUNT+=1
-    call :probe !SAMPLE_COUNT! %%T %%U
+    call :probe !SAMPLE_COUNT! %%T %%U %%V %%W "%%X"
 )
 
 REM v7: quality score of every probe against the source
@@ -1129,7 +926,7 @@ REM 81.2 fps real with the old factor 1.15; 1.1: 66.8 predicted, 82.3 real with 
 REM 1.1 tests: 73.2 predicted, 68.4 real with 1.5 [needed 1.40], so 1.45.
 if "%USE_VS%"=="1" set "EST_PLAN=!EST_PLAN! -SpeedFactor 1.45"
 set "EST_PCT="
-for /f "usebackq tokens=1-4 delims=|" %%E in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode estimate -Source "%INPUT%" -ProbeDir "%PROBE_DIR%" -PointsFile "%PTS_FILE%" -Duration %TOTAL_SEC% -CreditsAt %CREDITS_AT% -AudioKbps %AUDIO_KBPS% -Fps "%FPS%" -ProbeCs %PROBE_CS% -ProbeOk %PROBE_VOK% %EST_PLAN%`) do (
+for /f "usebackq tokens=1-4 delims=|" %%E in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode estimate -Source "%INPUT%" -ProbeDir "%PROBE_DIR%" -PointsFile "%PTS_FILE%" -Duration %TOTAL_SEC% -CreditsAt %CREDITS_AT% -AudioKbps %EST_AKBPS% -Fps "%FPS%" -ProbeCs %PROBE_CS% -ProbeOk %PROBE_VOK% %EST_PLAN%`) do (
     set "EST_GB=%%E"
     set "EST_TIME=%%F"
     set "EST_METHOD=%%G"
@@ -1170,22 +967,7 @@ if %PROBE_FAIL% GEQ %SAMPLE_COUNT% (
     goto :pf_fail
 )
 
-if "%GUI_MODE%"=="1" goto :pf_gui_approve
-if "%UNATTENDED%"=="1" goto :pf_encode
-if exist "!PREVIEW_REEL!" start "" "!PREVIEW_REEL!"
-echo.
-choice /c YN /t %AUTO_WAIT% /d Y /m "Start the full encode now [auto-yes in %AUTO_WAIT% s]"
-if errorlevel 2 (
-    >>"%RESULTS%" echo(SKIP^|!BASENAME!^|cancelled after the preview
-    >>"%LOG%" echo(Cancelled after the preview.
-    echo Cancelled.
-    goto :pf_end
-)
-
-goto :pf_encode
-
-REM The GUI answers through a small file: Y encode, N skip, H hold [wait without a time limit]
-:pf_gui_approve
+REM The window answers through a small file: Y encode, N skip, H hold [wait without a time limit]
 if not "%APPROVE%"=="1" goto :pf_encode
 set "ST_STAGE=approve"
 set "ST_DETAIL="
@@ -1235,20 +1017,12 @@ call :now_unix T0
 if exist "%VID_PROG%" del "%VID_PROG%" >nul 2>&1
 
 echo.
-if "%AUDIO_EARLY%"=="1" goto :pf_audio_running
-echo [4/6] Starting audio encode in the background...
-if exist "%AUDIO_STATUS%" del "%AUDIO_STATUS%" >nul 2>&1
-if exist "%RAW_AUDIO%" del "%RAW_AUDIO%" >nul 2>&1
-if exist "%AUDIO_PROG%" del "%AUDIO_PROG%" >nul 2>&1
-start "" /b cmd /c call "%SELF%" --audio-worker
-goto :pf_audio_started
-:pf_audio_running
+REM the audio started at the beginning of this file [analyse-only jobs stop before this point]
 if exist "%AUDIO_STATUS%" (
     echo [4/6] Audio encode: already finished during the analysis.
 ) else (
     echo [4/6] Audio encode: still running from the start of this file.
 )
-:pf_audio_started
 
 echo.
 echo [5/6] Encoding video with SVT-AV1 [audio runs in parallel, progress also in the window title]...
@@ -1257,19 +1031,28 @@ title [!QI!/!QN!] Encoding - !BASENAME!
 set "ST_STAGE=encoding"
 set "ST_DETAIL="
 call :status
-if "%ADAPT%"=="1" set SVT_OPTS=%SVT_BASE% --film-grain 1 --film-grain-denoise 0 --fgs-table "%PLAN_TABLE%"
+REM 1.1.1-rc6: SvtAv1EncApp reads its command line in the old Windows code page, so a name like
+REM "Sh[o-macron]gun" reaches it as "Shogun" and the path is not found. Paths with such letters go through
+REM an ASCII-only folder and the finished stream is moved back afterwards.
+set "SVT_OUT=!RAW_VIDEO!"
+set "SVT_TBL="
+if defined TABLE set "SVT_TBL=!TABLE!"
+if "%ADAPT%"=="1" set "SVT_TBL=!PLAN_TABLE!"
+call :svt_stage
+if "%ADAPT%"=="1" set SVT_OPTS=%SVT_BASE% --film-grain 1 --film-grain-denoise 0 --fgs-table "%SVT_TBL%"
+if not "%ADAPT%"=="1" if "%SVT_STAGED%"=="1" if defined TABLE set SVT_OPTS=%SVT_BASE% --film-grain 1 --film-grain-denoise 0 --fgs-table "%SVT_TBL%"
 if defined KF_OPT set "SVT_OPTS=!SVT_OPTS! !KF_OPT!"
 if "%USE_VS%"=="1" goto :pf_encode_vs
-if "%ADAPT%"=="1" set "VFILTER=%VF_PRE%,sendcmd=f=denoise.cmd,hqdn3d@dn=%HQ0%"
 if "%ADAPT%"=="1" pushd "%ADAPT_DIR%"
-ffmpeg -nostdin -threads 0 -v error -nostats -progress "%VID_PROG%" -i "%INPUT%" -map 0:v:0 -vf "%VFILTER%" -r %FPS% -pix_fmt yuv420p10le -strict -1 -f yuv4mpegpipe - | "%SVT_EXE%" -i stdin --progress 2 %SVT_OPTS% -b "%RAW_VIDEO%"
+ffmpeg -nostdin -threads 0 -v error -nostats -progress "%VID_PROG%" -i "%INPUT%" -map 0:v:0 -vf "%VFILTER%" -r %FPS% -pix_fmt yuv420p10le -strict -1 -f yuv4mpegpipe - | "%SVT_EXE%" -i stdin --progress 2 %SVT_OPTS% -b "%SVT_OUT%"
 set "VRC=%errorlevel%"
 if "%ADAPT%"=="1" popd
 goto :pf_encode_done
 :pf_encode_vs
-"%VS_EXE%" -c y4m -a "progress=%VID_PROG%" "%VPY%" - | "%SVT_EXE%" -i stdin --progress 2 %SVT_OPTS% -b "%RAW_VIDEO%"
+"%VS_EXE%" -c y4m -a "progress=%VID_PROG%" "%VPY%" - | "%SVT_EXE%" -i stdin --progress 2 %SVT_OPTS% -b "%SVT_OUT%"
 set "VRC=%errorlevel%"
 :pf_encode_done
+if "%SVT_STAGED%"=="1" call :svt_unstage
 call :now_unix TV
 call :dur TV T0 DUR_VIDEO
 REM 1.1: real speed of the video encode [frames of the film / encode time], for History
@@ -1277,6 +1060,7 @@ set "VID_FPS="
 set "TSI=0"
 for /f "tokens=1 delims=." %%a in ("%TOTAL_SEC%") do set /a "TSI=%%a" 2>nul
 set /a "VSEC=TV-T0"
+if !VSEC! LSS 0 set /a "VSEC+=86400"
 if !VSEC! GTR 0 if !TSI! GTR 0 (
     set /a "VFR=TSI*FPSN/FPSD"
     set /a "VF10=VFR*10/VSEC"
@@ -1300,6 +1084,8 @@ REM The video stream is done: remember what is needed to resume after a crash
 >>"%RESUME_FILE%" echo(%AUD_IDX%
 >>"%RESUME_FILE%" echo(!AUD_LANG!
 >>"%RESUME_FILE%" echo(!ENC_NOTE!
+>>"%RESUME_FILE%" echo(%AUD2_IDX%
+>>"%RESUME_FILE%" echo(!AUD2_LANG!
 
 echo.
 if exist "%AUDIO_STATUS%" (
@@ -1311,7 +1097,10 @@ set "ST_STAGE=audio"
 call :status
 set /a WAIT_TICKS=0
 :pf_wait_audio
-if exist "%AUDIO_STATUS%" goto :pf_audio_check
+set "A_DONE=0"
+if exist "%AUDIO_STATUS%" set "A_DONE=1"
+if "%A2_ON%"=="1" if not exist "%AUDIO2_STATUS%" set "A_DONE=0"
+if "%A_DONE%"=="1" goto :pf_audio_check
 set /a WAIT_TICKS+=1
 if %WAIT_TICKS% GTR 600 (
     set "FAIL_REASON=The audio encode timed out. The finished video stream was kept, so run the file again to resume."
@@ -1342,6 +1131,34 @@ if "%OUT_CH%"=="%AUDIO_CH%" (
     echo [WARNING] Audio channel mismatch: expected %AUDIO_CH% ch, the file has %OUT_CH% ch. Listen to it before deleting the source.
     >>"%LOG%" echo(WARNING: audio channel mismatch, expected %AUDIO_CH% ch, got %OUT_CH% ch
 )
+if exist "%RAW_AUDIO%.loud" (
+    set "LOUD_NOTE="
+    set /p LOUD_NOTE=<"%RAW_AUDIO%.loud"
+    echo    - Loudness: !LOUD_NOTE!
+    >>"%LOG%" echo(Loudness: !LOUD_NOTE!
+    del "%RAW_AUDIO%.loud" >nul 2>&1
+)
+REM 1.1.1-rc5: a second track that failed is left out with a warning; the film still gets its main track
+set "A2_MUX=0"
+if not "%A2_ON%"=="1" goto :pf_a2_done
+set "A2RC=1"
+if exist "%AUDIO2_STATUS%" set /p A2RC=<"%AUDIO2_STATUS%"
+if not "!A2RC!"=="0" goto :pf_a2_bad
+if not exist "%RAW_AUDIO2%" goto :pf_a2_bad
+set "A2_MUX=1"
+echo    - Second audio track OK: track %AUD2_IDX% [!AUD2_LANG!], !AUDIO2_TEXT!
+if exist "%RAW_AUDIO2%.loud" (
+    set "LOUD_NOTE="
+    set /p LOUD_NOTE=<"%RAW_AUDIO2%.loud"
+    echo    - Loudness 2: !LOUD_NOTE!
+    >>"%LOG%" echo(Loudness 2: !LOUD_NOTE!
+    del "%RAW_AUDIO2%.loud" >nul 2>&1
+)
+goto :pf_a2_done
+:pf_a2_bad
+echo [WARNING] The second audio track [track %AUD2_IDX%] failed, so the file gets only the main track.
+>>"%LOG%" echo(WARNING: the second audio track [track %AUD2_IDX%] failed, the file has only the main track
+:pf_a2_done
 
 REM ------------------------------------------------------------------
 REM Mux
@@ -1360,9 +1177,14 @@ if "%S_SUBS%"=="1" if "%SUB_RETRY%"=="0" set "SUB_MAP=-map 2:s? -map 2:t?"
 if defined SUB_SEL if "%SUB_RETRY%"=="0" set "SUB_MAP=!SUB_SEL!"
 if "%S_SUBS%"=="1" for %%X in (.mp4 .m4v .mov) do if /i "%INEXT%"=="%%X" set "SUB_CODEC=-c:s srt"
 if not defined AUD_LANG set "AUD_LANG=und"
+REM 1.1.1-rc5: the second track is input 3 and audio stream 1; the main track stays the default
+set "A2_IN="
+set "A2_OPT="
+if "%A2_MUX%"=="1" set A2_IN=-i "!RAW_AUDIO2!"
+if "%A2_MUX%"=="1" set "A2_OPT=-map 3:a:0 -metadata:s:a:1 language=!AUD2_LANG! -disposition:v:0 default -disposition:a:0 default -disposition:a:1 0"
 
-ffmpeg -nostdin -y -v error -stats -fflags +genpts -r %FPS% -i "%RAW_VIDEO%" -i "%RAW_AUDIO%" -i "%INPUT%" ^
-  -map 0:v:0 -map 1:a:0 %SUB_MAP% ^
+ffmpeg -nostdin -y -v error -stats -fflags +genpts -r %FPS% -i "%RAW_VIDEO%" -i "%RAW_AUDIO%" -i "%INPUT%" %A2_IN% ^
+  -map 0:v:0 -map 1:a:0 %A2_OPT% %SUB_MAP% ^
   -c copy %SUB_CODEC% ^
   -map_chapters 2 ^
   -map_metadata:g -1 ^
@@ -1379,6 +1201,7 @@ del "%RAW_VIDEO%" >nul 2>&1
 del "%RAW_AUDIO%" >nul 2>&1
 del "%AUDIO_STATUS%" >nul 2>&1
 del "%AUDIO_PROG%" >nul 2>&1
+call :audio2_clean
 del "%RESUME_FILE%" >nul 2>&1
 
 set "FSIZE=0"
@@ -1388,7 +1211,9 @@ for /f %%G in ('powershell -NoProfile -Command "[math]::Round(%FSIZE% / 1GB, 2).
 
 set "T1=%T0%"
 call :now_unix T1
-set /a ELAPSED=T1-T0, EH=ELAPSED/3600, EM=ELAPSED%%3600/60
+set /a "ELAPSED=T1-T0"
+if !ELAPSED! LSS 0 set /a "ELAPSED+=86400"
+set /a EH=ELAPSED/3600, EM=ELAPSED%%3600/60
 call :dur T1 TV DUR_FINISH
 
 echo.
@@ -1426,7 +1251,7 @@ echo [ERROR] !FAIL_REASON!
 if defined LOG >>"%LOG%" echo(FAILED: !FAIL_REASON!
 >>"%RESULTS%" echo(FAIL^|!BASENAME!^|!FAIL_REASON!
 if defined PROBE_DIR if exist "%PROBE_DIR%" rmdir /s /q "%PROBE_DIR%" >nul 2>&1
-if "%UNATTENDED%"=="1" timeout /t 5 /nobreak >nul
+timeout /t 5 /nobreak >nul
 
 :pf_end
 REM 1.1: a file that stopped early [skipped, failed, plan only] must not leave the early audio encode
@@ -1435,11 +1260,13 @@ if "%AUDIO_EARLY%"=="1" if not "%FILE_OK%"=="1" if not exist "%RESUME_FILE%" cal
 exit /b 0
 
 :audio_stop
-powershell -NoProfile -Command "$t = $env:RAW_AUDIO; Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'ffmpeg.exe' -and $_.CommandLine -and $_.CommandLine.Contains($t) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+powershell -NoProfile -Command "$t = $env:RAW_AUDIO; $t2 = [string]$env:RAW_AUDIO2; Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'ffmpeg.exe' -and $_.CommandLine -and ($_.CommandLine.Contains($t) -or ($t2 -ne '' -and $_.CommandLine.Contains($t2))) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 timeout /t 1 /nobreak >nul
 if exist "%RAW_AUDIO%" del "%RAW_AUDIO%" >nul 2>&1
+del "%RAW_AUDIO%.loud*" >nul 2>&1
 if exist "%AUDIO_STATUS%" del "%AUDIO_STATUS%" >nul 2>&1
 if exist "%AUDIO_PROG%" del "%AUDIO_PROG%" >nul 2>&1
+call :audio2_clean
 exit /b 0
 
 
@@ -1447,193 +1274,21 @@ REM ==================================================================
 REM Settings subroutines
 REM ==================================================================
 
-:queue_add
-REM %1 = full path, %2 = file or folder. Runs before delayed expansion is on.
-set "QP=%~1"
-if not "%QP:!=%"=="%QP%" (
-    echo [SKIP] Exclamation marks in file names are not supported: "%QP%"
-    exit /b 0
-)
-if /i not "%~2"=="folder" goto :queue_add_ok
-if not "%QP:_preview_reel=%"=="%QP%" exit /b 0
-if not "%QP:_temp_raw=%"=="%QP%" exit /b 0
-if not "%QP:_v4.=%"=="%QP%" exit /b 0
-:queue_add_ok
-set /a QN+=1
-set "Q_%QN%=%QP%"
-exit /b 0
-
-:describe
-REM %1 workflow, %2 mode, %3 grain, %4 crf, %5 subs  ->  DESC
-set "D_W=!WFN_%~1!"
-if "%~2"=="2" (set "D_G=!GRN_A_%~3!") else (set "D_G=!GRN_S_%~3!")
-if "%~5"=="1" (set "D_S=subs kept") else (set "D_S=no subs")
-set "DESC=!D_W! / !D_G! / CRF %~4 / !D_S!"
-exit /b 0
-
-:validate
-set "V_OK=0"
-for %%v in (1 2 3 4 5 6 7) do if "%S_SRC%"=="%%v" set "V_OK=1"
-if "%V_OK%"=="0" set "S_SRC=1"
-if not "%S_MODE%"=="2" set "S_MODE=1"
-set "V_OK=0"
-for %%v in (1 2 3 4) do if "%S_GRAIN%"=="%%v" set "V_OK=1"
-if "%V_OK%"=="0" set "S_GRAIN=3"
-if "%S_SRC%"=="5" set "S_MODE=1"
-if "%S_MODE%"=="2" if "%S_GRAIN%"=="1" set "S_MODE=1"
-if not "%S_SUBS%"=="1" set "S_SUBS=0"
-set "V_OK=1"
-if not defined S_CRF set "V_OK=0"
-if defined S_CRF for /f "delims=0123456789" %%x in ("!S_CRF!") do set "V_OK=0"
-if "%V_OK%"=="1" if !S_CRF! GTR 63 set "V_OK=0"
-if "%V_OK%"=="1" if !S_CRF! LSS 1 set "V_OK=0"
-if "%V_OK%"=="0" set "S_CRF=30"
-exit /b 0
-
 :cpu_text
 set "CPU_TEXT=max  [AboveNormal priority, EcoQoS off, all cores]"
 if /i "%CPU_MODE%"=="normal" set "CPU_TEXT=normal  [EcoQoS off, normal priority]"
 if /i "%CPU_MODE%"=="low" set "CPU_TEXT=low  [BelowNormal priority, the PC stays smooth]"
 exit /b 0
 
-:menu_defaults
-REM %1 = L [last settings] or S [current settings]: which values become the Enter defaults
-set "DEF_SRC=%SI_SUGGEST%"
-if /i "%~1"=="S" set "DEF_SRC=%S_SRC%"
-set "DEF_MODE=1"
-set "DEF_GRAIN_S=3"
-set "DEF_GRAIN_A=2"
-set "DEF_SUBS=N"
-set "D_MODE=!%~1_MODE!"
-set "D_GRAIN=!%~1_GRAIN!"
-set "D_SUBS=!%~1_SUBS!"
-if "!D_MODE!"=="2" set "DEF_MODE=2"
-for %%v in (1 2 3 4) do if "!D_GRAIN!"=="%%v" if not "!D_MODE!"=="2" set "DEF_GRAIN_S=%%v"
-for %%v in (2 3 4) do if "!D_GRAIN!"=="%%v" if "!D_MODE!"=="2" set /a DEF_GRAIN_A=%%v-1
-if "!D_SUBS!"=="1" set "DEF_SUBS=Y"
-set "V_OK=0"
-for %%v in (1 2 3 4 5 6 7) do if "!DEF_SRC!"=="%%v" set "V_OK=1"
-if "%V_OK%"=="0" set "DEF_SRC=1"
-exit /b 0
-
-:menu_manual
-cls
-echo ====================================================================
-echo           RAZAV1 %VER% - SETTINGS     [Enter keeps the default]
-echo ====================================================================
-echo First file: !SI_TEXT!
-echo.
-echo [1] SOURCE WORKFLOW:
-echo      1. 1080p Standard Movie
-echo      2. 1080p TV Show Episode
-echo      3. 4K SDR to 1080p [Lanczos downscale]
-echo      4. 4K HDR/DoVi to 1080p SDR [Hable tonemap]
-echo      5. Anime Master [no denoise, 10s keyint, VB 1]
-echo      6. 4K SDR to 4K SDR [native resolution]
-echo      7. 4K HDR to 4K HDR10 [HDR10 metadata kept, Dolby Vision layer dropped]
-call :ask S_SRC "Select [1-7]" %DEF_SRC% "1 2 3 4 5 6 7"
-echo.
-if "%S_SRC%"=="5" (
-    set "S_MODE=1"
-    goto :mm_static
-)
-echo [2] DENOISE AND GRAIN MODE:
-echo      1. Static   [one denoise strength and one grain table for the whole film]
-echo      2. Adaptive [per-scene denoise level 1-9 and grain ISO 100-6400]
-call :ask S_MODE "Select [1-2]" %DEF_MODE% "1 2"
-echo.
-if "%S_MODE%"=="2" goto :mm_adaptive
-
-:mm_static
-echo [3] FILM GRAIN PROFILE:
-echo      1. Digital Clean [film grain off]
-echo      2. ISO 200 Table [clean digital sensor noise, banding help]
-echo      3. ISO 400 Table [standard 35mm live action]
-echo      4. ISO 800 Table [gritty 16mm / high noise]
-if "%S_SRC%"=="5" echo      [Anime: grain table only, no denoise]
-call :ask S_GRAIN "Select [1-4]" %DEF_GRAIN_S% "1 2 3 4"
-goto :mm_crf
-
-:mm_adaptive
-echo [3] HOW GRAINY IS THIS FILM OVERALL? [the plan works up and down from this]
-echo      1. Light  [modern digital, clean]  - baseline level 4 of 9
-echo      2. Medium [typical 35mm]           - baseline level 5 of 9
-echo      3. Heavy  [16mm, high ISO, old]    - baseline level 6 of 9
-call :ask G_ADAPT "Select [1-3]" %DEF_GRAIN_A% "1 2 3"
-set /a S_GRAIN=G_ADAPT+1
-
-:mm_crf
-echo.
-set "DEF_CRF=1"
-if "%S_SRC%"=="2" set "DEF_CRF=2"
-if "%S_SRC%"=="5" set "DEF_CRF=2"
-echo [4] ENCODING QUALITY [CRF]:
-echo      1. CRF 30 [movies, storage saving]
-echo      2. CRF 26 [TV shows, anime, more detail]
-echo      3. Type your own value
-call :ask C_SEL "Select [1-3]" %DEF_CRF% "1 2 3"
-if "%C_SEL%"=="1" set "S_CRF=30"
-if "%C_SEL%"=="2" set "S_CRF=26"
-if "%C_SEL%"=="3" call :ask_crf
-echo.
-echo [5] SUBTITLES:
-echo      Y. Keep all subtitle tracks [plus font attachments, for anime]
-echo      N. Drop subtitles
-call :ask SUBYN "Keep subtitles [Y/N]" %DEF_SUBS% "Y N"
-if /i "%SUBYN%"=="Y" (set "S_SUBS=1") else (set "S_SUBS=0")
-exit /b 0
-
-:ask
-REM %1 = variable, %2 = prompt, %3 = default, %4 = allowed answers
-set "ANS="
-set /p "ANS=%~2 [Enter = %~3]: "
-if not defined ANS set "ANS=%~3"
-set "ASK_OK="
-for %%V in (%~4) do if /i "!ANS!"=="%%V" set "ASK_OK=%%V"
-if not defined ASK_OK (
-    echo    Please type one of: %~4
-    goto :ask
-)
-set "%~1=!ASK_OK!"
-exit /b 0
-
-:ask_crf
-set "CRF_IN="
-set /p "CRF_IN=CRF value [1-63, Enter = 30]: "
-if not defined CRF_IN set "CRF_IN=30"
-for /f "delims=0123456789" %%x in ("!CRF_IN!") do goto :ask_crf
-if !CRF_IN! LSS 1 goto :ask_crf
-if !CRF_IN! GTR 63 goto :ask_crf
-set "S_CRF=!CRF_IN!"
-exit /b 0
-
-
-REM ==================================================================
-REM Per-file subroutines
-REM ==================================================================
-
 :srcinfo
-REM Reads SI_SRC. Sets SI_W, SI_H, SI_KIND [SDR, HDR10, HLG, DV5], SI_DV, SI_DVC, SI_H10P, SI_SUGGEST, SI_DUR, SI_MDCV, SI_CLL, SI_TEXT
-set "SI_W=0"
-set "SI_H=0"
+REM Reads SI_SRC. Sets SI_KIND [SDR, HDR10, HLG, DV5], SI_MDCV, SI_CLL and SI_TEXT [the helper prints
+REM W|H|KIND|DVPROFILE|DVCOMPAT|HDR10PLUS|SUGGEST|DURATION|MASTERING|CLL|TEXT; the window uses the rest]
 set "SI_KIND=SDR"
-set "SI_DV=0"
-set "SI_DVC=0"
-set "SI_H10P=0"
-set "SI_SUGGEST=1"
-set "SI_DUR=0"
 set "SI_MDCV=-"
 set "SI_CLL=-"
 set "SI_TEXT=unknown [the helper could not read the file]"
 for /f "usebackq tokens=1-11 delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode srcinfo -Source "%SI_SRC%"`) do (
-    set "SI_W=%%A"
-    set "SI_H=%%B"
     set "SI_KIND=%%C"
-    set "SI_DV=%%D"
-    set "SI_DVC=%%E"
-    set "SI_H10P=%%F"
-    set "SI_SUGGEST=%%G"
-    set "SI_DUR=%%H"
     set "SI_MDCV=%%I"
     set "SI_CLL=%%J"
     set "SI_TEXT=%%K"
@@ -1668,40 +1323,14 @@ if /i "%SI_KIND%"=="DV5" if "%SRC%"=="4" set "WF_NOTE=Dolby Vision profile 5 has
 if /i "%SI_KIND%"=="DV5" if "%SRC%"=="7" set "WF_FAIL=Dolby Vision profile 5 has no HDR10 base layer, so it cannot be kept as HDR10. Use workflow 4."
 exit /b 0
 
-:pick_audio
-REM Lists the audio tracks, picks one automatically [preferred language, not commentary, default flag, most channels]
-set "AUD_PICK=0"
-echo.
-echo Audio tracks:
-for /f "usebackq tokens=1-3 delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode audiolist -Source "%INPUT%" -PrefLang "%PREF_LANG%"`) do (
-    if "%%A"=="L" echo      %%B
-    if "%%A"=="T" set "AL_%%B=%%C"
-    if "%%A"=="PICK" set "AUD_PICK=%%B"
-)
-set "AUD_IDX=%AUD_PICK%"
-if "%AUD_PICK%"=="-1" exit /b 0
-if "%UNATTENDED%"=="1" goto :pa_done
-:pa_ask
-set "AUD_IN="
-set /p "AUD_IN=Audio track [Enter = %AUD_PICK%]: "
-if not defined AUD_IN set "AUD_IN=%AUD_PICK%"
-for /f "delims=0123456789" %%x in ("!AUD_IN!") do goto :pa_ask
-if not defined AL_%AUD_IN% (
-    echo    There is no track %AUD_IN%.
-    goto :pa_ask
-)
-set "AUD_IDX=%AUD_IN%"
-:pa_done
-set "AUD_LANG=!AL_%AUD_IDX%!"
-if not defined AUD_LANG set "AUD_LANG=und"
-exit /b 0
-
 :audio_topology
 REM Reads the real channel layout and picks the target from the audio settings:
 REM   PF_audio_format   opus [default] or copy [the original track, untouched]
 REM   PF_audio_channels auto [default: 6 or more channels become 5.1], keep [7.1 stays 7.1], or stereo
 REM   PF_audio_kbps     blank = by channel count, or a number
 REM   PF_audio_norm     1 [default] = EBU R128 loudness, 0 = level untouched
+REM   PF_audio_loudness 1.1.1: the loudness target in LUFS: -16 [as 1.1.0], -18 [default since rc7] or -20
+REM   PF_audio_dialogue 1.1.1: centre channel [dialogue] lift in dB: 0, 2 [default] or 4
 set "IN_CH=0"
 set "IN_LAYOUT=unknown"
 for /f "tokens=1,2 delims=," %%A in ('ffprobe -v error -select_streams a:%AUD_IDX% -show_entries "stream=channels,channel_layout" -of "csv=p=0" "%INPUT%" 2^>nul') do (
@@ -1712,6 +1341,15 @@ if "%IN_CH%"=="0" set "IN_CH=6"
 if not defined PF_audio_format set "PF_audio_format=opus"
 if not defined PF_audio_channels set "PF_audio_channels=auto"
 if not defined PF_audio_norm set "PF_audio_norm=1"
+if not defined PF_audio_loudness set "PF_audio_loudness=-18"
+if not defined PF_audio_dialogue set "PF_audio_dialogue=2"
+set "AL_OK=0"
+for %%L in (-16 -18 -20) do if "%PF_audio_loudness%"=="%%L" set "AL_OK=1"
+if "%AL_OK%"=="0" set "PF_audio_loudness=-18"
+set "AL_OK=0"
+for %%L in (0 2 4) do if "%PF_audio_dialogue%"=="%%L" set "AL_OK=1"
+if "%AL_OK%"=="0" set "PF_audio_dialogue=2"
+set "AUDIO_TWOPASS=0"
 if /i "%PF_audio_format%"=="copy" goto :at_copy
 
 REM auto: 6 or more channels [5.1, 6.1, 7.1] become 5.1, everything else keeps its own shape
@@ -1719,7 +1357,6 @@ set "AUDIO_LAYOUT=5.1"
 set "AUDIO_CH=6"
 set "AUDIO_KBPS=%PF_audio_51_kbps%"
 if not defined AUDIO_KBPS set "AUDIO_KBPS=256"
-set "AUDIO_GAIN=volume=1.4,"
 if "%IN_CH%"=="5" (
     set "AUDIO_LAYOUT=5.0"
     set "AUDIO_CH=5"
@@ -1729,13 +1366,11 @@ for %%N in (2 3 4) do if "%IN_CH%"=="%%N" (
     set "AUDIO_LAYOUT=stereo"
     set "AUDIO_CH=2"
     set "AUDIO_KBPS=160"
-    set "AUDIO_GAIN="
 )
 if "%IN_CH%"=="1" (
     set "AUDIO_LAYOUT=mono"
     set "AUDIO_CH=1"
     set "AUDIO_KBPS=96"
-    set "AUDIO_GAIN="
 )
 REM keep: the source's own channels [Opus can carry up to 7.1]
 if /i not "%PF_audio_channels%"=="keep" goto :at_not_keep
@@ -1757,25 +1392,65 @@ if %IN_CH% LSS 2 goto :at_not_stereo
 set "AUDIO_LAYOUT=stereo"
 set "AUDIO_CH=2"
 set "AUDIO_KBPS=160"
-set "AUDIO_GAIN="
 :at_not_stereo
 if defined PF_audio_kbps set "AUDIO_KBPS=%PF_audio_kbps%"
 set "AUDIO_BR=%AUDIO_KBPS%k"
 
-REM aformat does the downmix first, so loudnorm measures the final mix.
-REM It also relabels 5.1[side] to 5.1, which libopus requires.
-set "AUDIO_FILTER=aformat=channel_layouts=%AUDIO_LAYOUT%,%AUDIO_GAIN%loudnorm=I=-16:LRA=11:TP=-1.5,aresample=48000"
-set "AUDIO_TEXT=Opus %AUDIO_BR%, EBU R128 normalized"
-if "%PF_audio_norm%"=="0" set "AUDIO_FILTER=aformat=channel_layouts=%AUDIO_LAYOUT%,aresample=48000"
-if "%PF_audio_norm%"=="0" set "AUDIO_TEXT=Opus %AUDIO_BR%, level untouched"
+REM AUDIO_PRE shapes the channels first, so the loudness is measured on the final mix.
+REM aformat also relabels 5.1[side] to 5.1, which libopus requires.
+set "AUDIO_PRE=aformat=channel_layouts=%AUDIO_LAYOUT%"
+REM 1.1.1: 7.1 to 5.1 with a fixed matrix instead of ffmpeg's automatic one: the back and side
+REM surrounds both go into the 5.1 surrounds at -3 dB, the front, centre and LFE stay as they are.
+set "DLG_G="
+if "%PF_audio_dialogue%"=="2" set "DLG_G=1.2589"
+if "%PF_audio_dialogue%"=="4" set "DLG_G=1.5849"
+set "FCX=FC"
+if defined DLG_G set "FCX=%DLG_G%*FC"
+set "AUDIO_DLG=0"
+set "AUDIO_MATRIX=0"
+if "%AUDIO_LAYOUT%"=="5.1" if /i "%IN_LAYOUT%"=="7.1" (
+    set "AUDIO_PRE=pan=5.1|FL=FL|FR=FR|FC=%FCX%|LFE=LFE|BL=0.7071*BL+0.7071*SL|BR=0.7071*BR+0.7071*SR"
+    set "AUDIO_MATRIX=1"
+    if defined DLG_G set "AUDIO_DLG=1"
+)
+REM 1.1.1: dialogue. Films keep the voices in the centre channel, so lifting only that channel makes speech
+REM clearer without touching music and effects. Layouts with a centre: 3.0, 5.0, 5.1, 6.1, 7.1 [channel 2].
+REM A stereo mix from 5.1 or more gets the lift before the downmix.
+if not defined DLG_G goto :at_dlg_done
+if "%AUDIO_MATRIX%"=="1" goto :at_dlg_done
+set "PANC="
+for %%L in (3.0 5.0 5.1 6.1 7.1) do if "%AUDIO_LAYOUT%"=="%%L" set "PANC=pan=%AUDIO_LAYOUT%|c0=c0|c1=c1|c2=%DLG_G%*c2"
+if defined PANC for /L %%i in (3,1,7) do if %%i LSS %AUDIO_CH% set "PANC=!PANC!|c%%i=c%%i"
+if defined PANC (
+    set "AUDIO_PRE=!AUDIO_PRE!,!PANC!"
+    set "AUDIO_DLG=1"
+)
+if "%AUDIO_LAYOUT%"=="stereo" if %IN_CH% GEQ 6 (
+    set "AUDIO_PRE=aformat=channel_layouts=5.1,pan=5.1|c0=c0|c1=c1|c2=%DLG_G%*c2|c3=c3|c4=c4|c5=c5,aformat=channel_layouts=stereo"
+    set "AUDIO_DLG=1"
+)
+:at_dlg_done
+set "AUDIO_DLG_TEXT="
+if "%AUDIO_DLG%"=="1" set "AUDIO_DLG_TEXT=, dialogue +%PF_audio_dialogue% dB"
+REM Probes only need the size, so they skip the loudness work.
+set "AUDIO_PROBE_FILTER=%AUDIO_PRE%,aresample=48000"
+REM 1.1.1: two passes. The audio encode first measures the whole track [ebur128], then applies one fixed gain
+REM to the target and a peak limiter at -3 dBFS, so quiet and loud scenes keep their distance. The
+REM single-pass loudnorm below [it rides the level up and down] is only the fallback when the measurement fails.
+set "AUDIO_FILTER=%AUDIO_PRE%,loudnorm=I=%PF_audio_loudness%:LRA=11:TP=-1.5,aresample=48000"
+set "AUDIO_TWOPASS=1"
+set "AUDIO_TEXT=Opus %AUDIO_BR%, loudness %PF_audio_loudness% LUFS [measured, one gain, peaks limited]%AUDIO_DLG_TEXT%"
+if "%PF_audio_norm%"=="0" set "AUDIO_FILTER=%AUDIO_PROBE_FILTER%"
+if "%PF_audio_norm%"=="0" set "AUDIO_TWOPASS=0"
+if "%PF_audio_norm%"=="0" set "AUDIO_TEXT=Opus %AUDIO_BR%, level untouched%AUDIO_DLG_TEXT%"
 exit /b 0
 
 :at_copy
 REM The original track goes into the file as it is. Its bitrate is only needed for the size estimate.
 set "AUDIO_LAYOUT=%IN_LAYOUT%"
 set "AUDIO_CH=%IN_CH%"
-set "AUDIO_GAIN="
 set "AUDIO_FILTER="
+set "AUDIO_PROBE_FILTER="
 set "A_BPS="
 for /f "tokens=*" %%B in ('ffprobe -v error -select_streams a:%AUD_IDX% -show_entries "stream=bit_rate:stream_tags=BPS,BPS-eng" -of "default=nokey=1:noprint_wrappers=1" "%INPUT%" 2^>nul') do call :at_bps "%%B"
 set "AUDIO_KBPS=3500"
@@ -1783,6 +1458,84 @@ if %IN_CH% LEQ 2 set "AUDIO_KBPS=640"
 if defined A_BPS set /a "AUDIO_KBPS=A_BPS/1000"
 set "AUDIO_BR=copy"
 set "AUDIO_TEXT=kept as it is [copy, about %AUDIO_KBPS% kb/s]"
+exit /b 0
+
+:audio2_setup
+REM 1.1.1-rc5: the optional second audio track. PF_audio_second off [default], same [the same steps as the
+REM main track, with its own channels and loudness] or copy [untouched]. The track is the one the window
+REM picked, or the best track in another language than the main one [not commentary]; none = one track.
+set "A2_ON=0"
+set "AUDIO2_KBPS=0"
+set "AUDIO2_TEXT="
+set "EST_AKBPS=%AUDIO_KBPS%"
+if not defined PF_audio_second set "PF_audio_second=off"
+if /i "%PF_audio_second%"=="off" exit /b 0
+REM AUD2_IDX and AUD2_LANG come from the item file [the window's pick] or, on resume, from the resume file
+if not defined AUD2_IDX set "AUD2_IDX=-1"
+if "%AUD2_IDX%"=="%AUD_IDX%" set "AUD2_IDX=-1"
+if "%AUD2_IDX%"=="-1" (
+    echo    - Second audio track: there is no track in another language, so the file gets one audio track.
+    exit /b 0
+)
+if not defined AUD2_LANG set "AUD2_LANG=und"
+REM the second track's own shape, by the same rules; then the main track's values are put back
+set "A2_SAVE_IDX=%AUD_IDX%"
+set "A2_SAVE_FMT=%PF_audio_format%"
+set "AUD_IDX=%AUD2_IDX%"
+if /i "%PF_audio_second%"=="copy" set "PF_audio_format=copy"
+call :audio_topology
+set "AUDIO2_FMT=!PF_audio_format!"
+set "AUDIO2_FILTER=!AUDIO_FILTER!"
+set "AUDIO2_PRE=!AUDIO_PRE!"
+set "AUDIO2_BR=!AUDIO_BR!"
+set "AUDIO2_TWOPASS=!AUDIO_TWOPASS!"
+set "AUDIO2_KBPS=!AUDIO_KBPS!"
+set "AUDIO2_LAYOUT=!AUDIO_LAYOUT!"
+set "AUDIO2_TEXT=!AUDIO_TEXT!"
+set "IN2_CH=!IN_CH!"
+set "IN2_LAYOUT=!IN_LAYOUT!"
+set "AUD_IDX=%A2_SAVE_IDX%"
+set "PF_audio_format=%A2_SAVE_FMT%"
+call :audio_topology
+set "RAW_AUDIO2=!OUTDIR!!BASENAME!_temp_audio2.opus"
+if /i "%AUDIO2_FMT%"=="copy" set "RAW_AUDIO2=!OUTDIR!!BASENAME!_temp_audio2.mka"
+set /a "EST_AKBPS=AUDIO_KBPS+AUDIO2_KBPS"
+set "A2_ON=1"
+exit /b 0
+
+:audio2_clean
+if exist "%RAW_AUDIO2%" del "%RAW_AUDIO2%" >nul 2>&1
+del "%RAW_AUDIO2%.loud*" >nul 2>&1
+if exist "%AUDIO2_STATUS%" del "%AUDIO2_STATUS%" >nul 2>&1
+if exist "%AUDIO2_PROG%" del "%AUDIO2_PROG%" >nul 2>&1
+exit /b 0
+
+:audio2_resume
+REM a resumed file finishes its second track here [the main track follows]
+if not "%A2_ON%"=="1" exit /b 0
+set "A2RC=1"
+if exist "%AUDIO2_STATUS%" if exist "%RAW_AUDIO2%" set /p A2RC=<"%AUDIO2_STATUS%"
+if "!A2RC!"=="0" exit /b 0
+echo    - Encoding the second audio track [track %AUD2_IDX%]...
+call :audio2_clean
+call :audio2_encode
+exit /b 0
+
+:audio2_encode
+REM Runs the shared audio encode with the second track's values. Only %%-variables [the worker has no
+REM delayed expansion]; setlocal keeps the main track's values untouched in the calling process.
+setlocal
+set "AUD_IDX=%AUD2_IDX%"
+set "RAW_AUDIO=%RAW_AUDIO2%"
+set "AUDIO_STATUS=%AUDIO2_STATUS%"
+set "AUDIO_PROG=%AUDIO2_PROG%"
+set "AUDIO_FILTER=%AUDIO2_FILTER%"
+set "AUDIO_PRE=%AUDIO2_PRE%"
+set "AUDIO_BR=%AUDIO2_BR%"
+set "AUDIO_TWOPASS=%AUDIO2_TWOPASS%"
+set "PF_audio_format=%AUDIO2_FMT%"
+call :audio_encode
+endlocal
 exit /b 0
 
 :at_bps
@@ -1798,6 +1551,78 @@ set "LASTCROP="
 for /f "tokens=2 delims==" %%K in ('ffmpeg -hide_banner -nostdin -ss %~1 -i "%INPUT%" -t 2 -an -sn -vf "cropdetect=limit=0.094:round=16:reset=0" -f null - 2^>^&1 ^| findstr /r "crop=[0-9]*:[0-9]*:[0-9]*:[0-9]*"') do set "LASTCROP=%%K"
 if defined LASTCROP >>"%CROP_LIST%" echo %LASTCROP%
 <nul set /p "=."
+exit /b 0
+
+:is_ascii
+REM %1 = name of a variable. IS_ASCII=1 when its value has only plain ASCII letters, 0 otherwise.
+set "IS_ASCII=1"
+for /f %%R in ('powershell -NoProfile -Command "if ($env:%~1 -match '[\u0080-\uffff]') { 0 } else { 1 }"') do set "IS_ASCII=%%R"
+exit /b 0
+
+:stage_dir
+REM Finds a writable folder with an ASCII-only path -> STAGE [empty when none is found].
+REM The root of the output drive comes first, so the finished stream is moved without copying.
+set "STAGE="
+set "STG_C1="
+for %%D in ("!OUTDIR!") do set "STG_C1=%%~dD"
+if defined STG_C1 if not "!STG_C1:~1,1!"==":" set "STG_C1="
+if defined STG_C1 set "STG_C1=!STG_C1!\RazAV1_work"
+for %%C in ("!STG_C1!" "!PUBLIC!\RazAV1_work" "!SystemDrive!\RazAV1_work") do if not defined STAGE if not "%%~C"=="" call :stage_try "%%~C"
+set "IS_ASCII=0"
+exit /b 0
+
+:stage_try
+set "STG_T=%~1"
+if "!STG_T:~0,1!"=="\" exit /b 0
+call :is_ascii STG_T
+if "!IS_ASCII!"=="0" exit /b 0
+if not exist "!STG_T!\" mkdir "!STG_T!" >nul 2>&1
+(>"!STG_T!\write.tmp" echo x) 2>nul
+if exist "!STG_T!\write.tmp" (
+    del "!STG_T!\write.tmp" >nul 2>&1
+    set "STAGE=!STG_T!"
+)
+exit /b 0
+
+:svt_stage
+REM In: SVT_OUT [stream to write], SVT_TBL [grain table, may be empty]. When either path has letters
+REM SVT-AV1 cannot read, both are pointed at an ASCII-only folder and SVT_STAGED=1.
+set "SVT_STAGED=0"
+set "SVT_CHK=!SVT_OUT! !SVT_TBL!"
+call :is_ascii SVT_CHK
+if "!IS_ASCII!"=="1" exit /b 0
+call :stage_dir
+if not defined STAGE (
+    echo [WARNING] The file path has letters SVT-AV1 cannot read and no ASCII-only work folder was found.
+    if defined LOG >>"%LOG%" echo(Warning: non-ASCII path and no ASCII-only work folder found, SVT-AV1 may fail.
+    exit /b 0
+)
+REM leftovers from a stopped encode [a stream still being written is locked and stays]
+del /q "!STAGE!\enc_*.ivf" >nul 2>&1
+set "STG_TAG=!RANDOM!!RANDOM!"
+set "SVT_OUT=!STAGE!\enc_!STG_TAG!.ivf"
+if defined SVT_TBL (
+    copy /y "!SVT_TBL!" "!STAGE!\grain_!STG_TAG!.tbl" >nul 2>&1
+    set "SVT_TBL=!STAGE!\grain_!STG_TAG!.tbl"
+)
+set "SVT_STAGED=1"
+echo    The file name has letters SVT-AV1 cannot read, so it writes to "!STAGE!" first.
+if defined LOG >>"%LOG%" echo(SVT paths staged in !STAGE! [non-ASCII letters in the path]
+exit /b 0
+
+:svt_unstage
+REM Moves the finished stream to its real name and removes the staged table
+if defined SVT_TBL if exist "!SVT_TBL!" del "!SVT_TBL!" >nul 2>&1
+if not exist "!SVT_OUT!" exit /b 0
+if not "%VRC%"=="0" (
+    del "!SVT_OUT!" >nul 2>&1
+    exit /b 0
+)
+move /y "!SVT_OUT!" "!RAW_VIDEO!" >nul 2>&1
+if exist "!SVT_OUT!" (
+    echo [WARNING] Could not move the stream from "!SVT_OUT!" to "!RAW_VIDEO!".
+    if defined LOG >>"%LOG%" echo(Could not move !SVT_OUT! to !RAW_VIDEO!
+)
 exit /b 0
 
 :pick_table
@@ -1834,7 +1659,8 @@ if "!TABLE_KIND!"=="nearest" set "TABLE_KIND=closest size"
 exit /b 0
 
 :probe
-REM %1 = probe number, %2 = start second, %3 = start frame [empty for the fallback points]
+REM %1 = probe number, %2 = start second, %3 = start frame [empty for the fallback points],
+REM %4 %5 %6 = denoise level, grain ISO and table from the probes file [empty without them]
 set "PN=%~1"
 set "PT=%~2"
 set "PF0=%~3"
@@ -1851,7 +1677,11 @@ title [!QI!/!QN!] Probe !PN!/!TOTAL_PROBES! - !BASENAME!
 set "PVF=%VFILTER%"
 set POPTS=%SVT_OPTS%
 set "PINFO="
-if "%ADAPT%"=="1" call :probe_adapt
+if "%ADAPT%"=="1" if not "%~6"=="" (
+    set POPTS=%SVT_BASE% --film-grain 1 --film-grain-denoise 0 --fgs-table "%~6"
+    set "PINFO=  [denoise level %~4, ISO%~5]"
+)
+if "%ADAPT%"=="1" if "%~6"=="" call :probe_adapt
 echo    - Probe %PN% of %TOTAL_PROBES% at [%TS%]%PINFO%
 
 call :now_cs
@@ -1872,7 +1702,7 @@ if "%PV_OK%"=="0" goto :probe_no_video
 set /a "PROBE_CS+=PT_D, PROBE_VOK+=1"
 
 if /i "%PF_audio_format%"=="copy" ffmpeg -y -nostdin -v error -ss %PT% -i "%INPUT%" -t 15 -map 0:a:%AUD_IDX% -c:a copy "%PROBE_DIR%\a_%PN%.mka" >nul 2>&1
-if /i not "%PF_audio_format%"=="copy" ffmpeg -y -nostdin -v error -ss %PT% -i "%INPUT%" -t 15 -map 0:a:%AUD_IDX% -c:a libopus -b:a %AUDIO_BR% -vbr on -frame_duration:a 10 -af "%AUDIO_FILTER%" "%PROBE_DIR%\a_%PN%.mka" >nul 2>&1
+if /i not "%PF_audio_format%"=="copy" ffmpeg -y -nostdin -v error -ss %PT% -i "%INPUT%" -t 15 -map 0:a:%AUD_IDX% -c:a libopus -b:a %AUDIO_BR% -vbr on -frame_duration:a 20 -af "%AUDIO_PROBE_FILTER%" "%PROBE_DIR%\a_%PN%.mka" >nul 2>&1
 
 ffmpeg -y -nostdin -v error -r %FPS% -i "%PROBE_DIR%\p_%PN%.ivf" -i "%PROBE_DIR%\a_%PN%.mka" -c copy "%PROBE_DIR%\chunk_%PN%.mkv" >nul 2>&1
 
@@ -1893,9 +1723,8 @@ exit /b 0
 
 :probe_adapt
 REM Looks up denoise level, ISO tier and table for the segment in the middle of this probe
-for /f "tokens=1,2,3*" %%A in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode lookup -WorkDir "%ADAPT_DIR%" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR% -GrainPct %GRAIN_PCT% -At %PT% -Length 15') do (
-    set "PVF=%VF_PRE%,hqdn3d=%%C"
-    set POPTS=%SVT_BASE% --film-grain 1 --film-grain-denoise 0 --fgs-table "%%D"
+for /f "tokens=1,2*" %%A in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode lookup -WorkDir "%ADAPT_DIR%" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR% -GrainPct %GRAIN_PCT% -At %PT% -Length 15') do (
+    set POPTS=%SVT_BASE% --film-grain 1 --film-grain-denoise 0 --fgs-table "%%C"
     set "PINFO=  [denoise level %%A, ISO%%B]"
 )
 exit /b 0
@@ -1907,6 +1736,19 @@ for /f %%Q in ('powershell -NoProfile -Command "$l = Get-Content '%AUDIO_PROG%' 
 if defined APCT echo    - Audio encode: %APCT%%%
 exit /b 0
 
+:index_wait
+REM Waits for the background index [INDEX_BG=1] at most an hour; the next VapourSynth step indexes itself otherwise
+if not "%INDEX_BG%"=="1" exit /b 0
+if exist "!ADAPT_DIR!\index.done" exit /b 0
+echo    - Waiting for the VapourSynth index of the source...
+set /a "IW=0"
+:index_wait_loop
+if exist "!ADAPT_DIR!\index.done" exit /b 0
+if !IW! GEQ 3600 exit /b 0
+timeout /t 1 /nobreak >nul
+set /a "IW+=1"
+goto :index_wait_loop
+
 :now_cs
 REM Centiseconds since midnight, from %TIME% [any locale separator]
 set "NOW_T=%time: =0%"
@@ -1916,7 +1758,7 @@ exit /b 0
 :dur
 REM %1 = end time variable, %2 = start time variable, %3 = result variable ["1h 02m 05s"]
 set /a "DUR_S=!%~1!-!%~2!"
-if !DUR_S! LSS 0 set "DUR_S=0"
+if !DUR_S! LSS 0 set /a "DUR_S+=86400"
 set /a "DUR_H=DUR_S/3600, DUR_M=(DUR_S%%3600)/60, DUR_SS=DUR_S%%60"
 set "%~3=!DUR_H!h !DUR_M!m !DUR_SS!s"
 exit /b 0
@@ -1950,7 +1792,7 @@ set "ST_STAGE=calibrating"
 set "ST_DETAIL="
 call :status
 echo    - Measuring the film's grain and the grain tables [once per film, then cached]...
-for /f "usebackq tokens=1* delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode calibrate -Source "%INPUT%" -WorkDir "%ADAPT_DIR%" -PreFilter "%VF_PRE%" -CropBox "%CROP_BOX%" -ScaleW %SCALE_W% -Fps "%FPS%" -Duration %TOTAL_SEC% -DeviceId %KNLM_DEVICE% -Vspipe "%VS_EXE%" -KnlD %PF_knlm_d% -KnlA %PF_knlm_a% -SvtExe "%SVT_EXE%" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR%`) do (
+for /f "usebackq tokens=1* delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" -Mode calibrate -Source "%INPUT%" -WorkDir "%ADAPT_DIR%" -PreFilter "%VF_PRE%" -CropBox "%CROP_BOX%" -ScaleW %SCALE_W% %TM_ARG% -Fps "%FPS%" -Duration %TOTAL_SEC% -DeviceId %KNLM_DEVICE% -Vspipe "%VS_EXE%" -KnlD %PF_knlm_d% -KnlA %PF_knlm_a% -SvtExe "%SVT_EXE%" -TableDir "%DIR_TABLES%" -OutW %OUT_W% -OutH %OUT_H% -Hdr %TABLE_HDR% -GrainShape "%PF_grain_shape%"`) do (
     if "%%A"=="OK" (
         set "CAL_OK=1"
         set "CAL_TEXT=%%B"
@@ -1989,71 +1831,21 @@ for /f "usebackq tokens=1-9 delims=|" %%A in (`powershell -NoProfile -ExecutionP
 call :status
 exit /b 0
 
-:load_profile
-REM %1 = profile name. Sets PF_* [defaults first, so a profile may leave keys out]
-set "PF_name=%~1"
-set "PF_stock=0"
-set "PF_crop=auto"
-set "PF_keyint="
-set "PF_svt_params="
-set "PF_resize="
-set "PF_tune="
-set "PF_vboost="
-set "PF_film_grain="
-set "PF_grain_iso="
-set "PF_grain_strength=100"
-set "PF_scene_kf=0"
-set "PF_preset=5"
-set "PF_crf=30"
-set "PF_crf_tv=26"
-set "PF_mode=2"
-set "PF_grain=3"
-set "PF_denoiser=knlm"
-set "PF_knlm_h=auto"
-set "PF_knlm_chroma=1.4"
-set "PF_knlm_protect=1"
-set "PF_knlm_remove=80"
-set "PF_knlm_skin=1"
-set "PF_knlm_d=1"
-set "PF_knlm_a=2"
-set "PF_knlm_scale=1.0"
-set "PF_luma_bias=0"
-set "PF_enable_qm=0"
-set "PF_qm_min=8"
-set "PF_sharpness=0"
-set "PF_vb_strength=2"
-set "PF_audio_51_kbps=256"
-set "PF_out_dir="
-set "PF_out_name="
-set "PF_out_exists=number"
-set "PF_audio_format=opus"
-set "PF_audio_channels=auto"
-set "PF_audio_kbps="
-set "PF_audio_norm=1"
-set "PF_subs=0"
-set "PF_FILE=%HERE%profiles\%~1.profile"
-if not exist "%PF_FILE%" exit /b 0
-for /f "usebackq eol=# tokens=1,* delims==" %%A in ("%PF_FILE%") do set "PF_%%A=%%B"
-REM 1.1: hqdn3d is no longer a choice; older profiles that ask for it get KNLMeansCL
-if /i not "%PF_denoiser%"=="none" set "PF_denoiser=knlm"
-if not defined PF_grain_strength set "PF_grain_strength=100"
-if not defined PF_knlm_remove set "PF_knlm_remove=80"
-exit /b 0
-
-:dn_text_global
-set "DN_GLOBAL=none"
-if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="1" set "DN_GLOBAL=KNLMeansCL [GPU %KNLM_DEVICE%, VapourSynth]  - workflow 4 keeps hqdn3d, anime gets none"
-if /i "%PF_denoiser%"=="knlm" if "%HAS_VS%"=="0" set "DN_GLOBAL=[NOT READY] KNLMeansCL needs VapourSynth: !VS_NOTE!  - only workflow 4, anime and denoiser none can run"
-exit /b 0
-
 :now_unix
-for /f %%t in ('powershell -NoProfile -Command "[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()"') do set "%~1=%%t"
+REM %1 = variable: seconds since midnight, from %TIME% [1.1.1: no PowerShell start]. Only differences are
+REM used; a difference that crosses midnight is fixed by adding a day [:dur, VSEC, ELAPSED].
+set "NOW_T=%time: =0%"
+for /f "tokens=1-3 delims=:.," %%a in ("%NOW_T%") do set /a "%~1=((1%%a-100)*60+(1%%b-100))*60+(1%%c-100)"
 exit /b 0
 
 :audio_encode
 REM Shared by the background worker and by resume
+REM 1.1.1: 20 ms Opus frames [the encoder's default, a little more efficient than the 10 ms used before]
+REM Runs in the worker process, which has no delayed expansion: only %%-variables here.
 if /i "%PF_audio_format%"=="copy" goto :audio_encode_copy
-ffmpeg -nostdin -y -v error -nostats -progress "%AUDIO_PROG%" -i "%INPUT%" -map 0:a:%AUD_IDX% -c:a libopus -b:a %AUDIO_BR% -vbr on -frame_duration:a 10 -af "%AUDIO_FILTER%" "%RAW_AUDIO%"
+set "AF_USE=%AUDIO_FILTER%"
+if "%AUDIO_TWOPASS%"=="1" call :audio_measure
+ffmpeg -nostdin -y -v error -nostats -progress "%AUDIO_PROG%" -i "%INPUT%" -map 0:a:%AUD_IDX% -c:a libopus -b:a %AUDIO_BR% -vbr on -frame_duration:a 20 -af "%AF_USE%" "%RAW_AUDIO%"
 goto :audio_encode_done
 :audio_encode_copy
 ffmpeg -nostdin -y -v error -nostats -progress "%AUDIO_PROG%" -i "%INPUT%" -map 0:a:%AUD_IDX% -c:a copy "%RAW_AUDIO%"
@@ -2061,6 +1853,34 @@ ffmpeg -nostdin -y -v error -nostats -progress "%AUDIO_PROG%" -i "%INPUT%" -map 
 set "ARC=%errorlevel%"
 >"%AUDIO_STATUS%" echo %ARC%
 exit /b %ARC%
+
+:audio_measure
+REM 1.1.1: pass 1 of the loudness: ebur128 over the whole track, after the same channel shaping.
+REM The -progress file carries the audio file's name, so stopping the job also stops this ffmpeg.
+REM Writes one line for the log into %%RAW_AUDIO%%.loud and sets AF_USE to the one-gain filter.
+set "LOUD_TXT=%RAW_AUDIO%.loud.txt"
+set "LOUD_INFO=%RAW_AUDIO%.loud"
+set "LOUD_I="
+set "LOUD_GAIN="
+set "LOUD_LRA="
+if exist "%LOUD_INFO%" del "%LOUD_INFO%" >nul 2>&1
+ffmpeg -nostdin -hide_banner -nostats -v info -progress "%LOUD_TXT%.p" -i "%INPUT%" -map 0:a:%AUD_IDX% -vn -sn -af "%AUDIO_PRE%,ebur128=framelog=quiet" -f null - 2>"%LOUD_TXT%"
+for /f "tokens=1-3 delims=|" %%A in ('powershell -NoProfile -Command "$c = [Globalization.CultureInfo]::InvariantCulture; $t = [string](Get-Content -Raw -LiteralPath $env:LOUD_TXT -ErrorAction SilentlyContinue); $m = [regex]::Matches($t, 'I:\s+(-?[0-9.]+) LUFS'); $r = [regex]::Match($t, 'LRA:\s+([0-9.]+) LU'); if ($m.Count -gt 0) { $i = [double]::Parse($m[$m.Count - 1].Groups[1].Value, $c); $g = [math]::Max(-20.0, [math]::Min(20.0, [double]::Parse($env:PF_audio_loudness, $c) - $i)); $l = '?'; if ($r.Success) { $l = $r.Groups[1].Value }; [string]::Format($c, '{0:0.0}|{1:0.00}|{2}', $i, $g, $l) }"') do (
+    set "LOUD_I=%%A"
+    set "LOUD_GAIN=%%B"
+    set "LOUD_LRA=%%C"
+)
+del "%LOUD_TXT%" >nul 2>&1
+del "%LOUD_TXT%.p" >nul 2>&1
+if not defined LOUD_GAIN goto :audio_measure_failed
+REM rc3: the limiter runs at 4x the sample rate, so it also catches the peaks between samples, which Opus turns
+REM into real peaks; the ceiling is -3 dBFS, as Opus can still add a little on the hardest hits
+set "AF_USE=%AUDIO_PRE%,volume=%LOUD_GAIN%dB,aresample=192000,alimiter=limit=0.7079:attack=5:release=100:level=false:latency=true,aresample=48000"
+>"%LOUD_INFO%" echo measured %LOUD_I% LUFS [range %LOUD_LRA% LU], gain %LOUD_GAIN% dB to %PF_audio_loudness% LUFS, peaks held at -3 dBFS [4x oversampled]
+exit /b 0
+:audio_measure_failed
+>"%LOUD_INFO%" echo the measurement failed, so the single-pass loudnorm was used [the level rides up and down]
+exit /b 0
 
 
 REM ==================================================================
@@ -2077,7 +1897,7 @@ if "%ARC%"=="0" (
 )
 exit
 
-:install_sendto
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0av1_helper.ps1" -Mode sendto -Target "%~f0"
-pause
-exit /b 0
+:audio_worker2
+REM 1.1.1-rc5: the second audio track, in its own process next to the main one
+call :audio2_encode
+exit

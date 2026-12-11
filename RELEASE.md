@@ -11,8 +11,8 @@
    README.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md, lang\`.
    Never include `bin\` or `vs\`: those hold ffmpeg, the encoders and VapourSynth, and shipping them
    would make you a distributor with GPL duties (source offers for ffmpeg and KNLMeansCL).
-7. On GitHub: Releases > Draft a new release, tag `v1.1.0` (same as `$AppVersion` with a `v`),
-   attach the zip, paste the changelog section.
+7. On GitHub: Releases > Draft a new release, tag `v1.1.1` (same as `$AppVersion` with a `v`),
+   attach the zip, paste the changelog section [without the release-candidate details].
 8. The update check compares `$AppVersion` with the newest release tag, so tag every release.
 9. **Update now** downloads the first `.zip` attached to the newest release and needs
    `av1_helper.ps1`, `master_encode.bat` and `RazAV1.cmd` in it (at the top or in one folder).

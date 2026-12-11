@@ -118,15 +118,20 @@ Each one is built, updated and rolled back on its own from **Setup and updates**
 - **Grain measurement**: before the plan, the film's grain is measured on the GPU on short chunks
   of the film, and so is the grain the grain tables put back at the output size (both cached).
 - **Adaptive plan**: the film is split at its scene cuts into segments. Each segment gets the
-  denoise level (0-9, 0 = none) that removes about 80% of its own grain, so clean scenes are left
-  almost alone and grainy ones are cleaned, and a grain ISO that puts back what was removed. The
-  plan can be edited on a timeline before the encode.
+  denoise level (0-9, 0 = none) that removes about 80% of its own grain [60% to 100% to choose],
+  so clean scenes are left almost alone and grainy ones are cleaned, and a grain ISO that puts back
+  what was removed. Shots far grainier than the rest get less grain put back, so the grain stays
+  even across scenes. The plan can be edited on a timeline before the encode.
 - **Denoising**: KNLMeansCL on any OpenCL GPU through VapourSynth, with detail protection: edges and
   texture (hair, fabric, eyes) keep part of the source, so the cleaning happens mostly on flat areas.
-  Chroma is denoised a little harder than luma. (Only the HDR-to-SDR tonemap workflow uses hqdn3d,
-  because its tonemap runs in ffmpeg.)
+  Skin keeps part of its texture, and dim areas keep part of the source in brightness and colour, so
+  faces and colours under coloured light don't turn smooth and blotchy. Chroma is denoised a little
+  harder than luma, except in dim areas. (The HDR-to-SDR workflow tonemaps inside
+  VapourSynth first, so it gets the same denoise and measured plan.)
 - **Grain synthesis**: the removed grain is added back at playback by the AV1 decoder from a
-  photon-noise grain table, made for the exact output size and switched scene by scene. The
+  photon-noise grain table, made for the exact output size and switched scene by scene. The grain
+  **clumps like the film's own**: its size is measured with the film's grain, and the table's AV1
+  grain filter draws grain of the same size (or Fine, Medium or Coarse by hand). The
   **grain amount** sets how much of the removed grain comes back (80%, 100% by default, 120% or
   150%). Players or hardware decoders that skip film grain show none at all.
 - **Preview first**: probes spread over the film give a playable preview reel, a size and time
@@ -160,8 +165,12 @@ no grain table is chosen), which is how the stock profiles can use it.
 - **Simple view** for people who just want smaller files, **Advanced view** for every setting.
 - Every tuned feature is a switch, so any encoder can use it: adaptive grain, denoise strength,
   dark-scene tuning, crop, grain ISO, keyframes on scene cuts.
-- **Audio**: Opus (7.1 to 5.1, keep 7.1, or stereo; automatic or custom bitrate; optional EBU R128
-  loudness) or the original track copied as it is. Encoded while the video encodes.
+- **Audio**: Opus (7.1 to 5.1, keep 7.1, or stereo; automatic or custom bitrate) or the original
+  track copied as it is. Loudness is measured over the whole track and set with one fixed gain
+  [-18 LUFS by default, or -16 / -20, peaks limited], and the centre channel can be lifted for clearer dialogue.
+  An optional second audio track [another language, e.g. the original plus a dub] can be processed the
+  same way or kept as it is; the main track stays the default.
+  Encoded while the video encodes.
 - **Subtitles**: choose which tracks to keep, their order and which one is on by default. Fonts are kept.
 - **Output**: folder, file name pattern (`{name} {res} {grain} {encoder} {crf}`) and what to do when
   the file exists.
@@ -191,7 +200,7 @@ stay English. `lang\README.txt` explains the details. Translations are welcome a
 
 ```
 RazAV1.cmd            opens the window
-master_encode.bat     the encode engine (also usable on its own: drop files on it)
+master_encode.bat     the encode engine the window runs
 av1_helper.ps1        the window and the helper tools
 setup.cmd             downloads and builds
 profiles\             encode recipes

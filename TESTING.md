@@ -73,6 +73,17 @@ Tick every line before tagging a release. "Film" means a real file with film gra
 - [ ] Keyframes on scene cuts: log says "Keyframes: on scene cuts"; `keyframes.txt` in the plan folder; the encode runs.
 - [ ] Scene cuts: count in the analysis looks sensible on a dark film and on an action film.
 
+## Added in 1.1.1
+- [ ] Grain shape Like the film on a 35mm film: the log names the shape [soft, medium or coarse clumps].
+- [ ] A dark, grainy scene: the log has the "Dark tones" line; the grain looks like the source, not heavier.
+- [ ] Grain removal 95% and 100%: the plan is analysed again by itself [scene scan reused].
+- [ ] Second audio track, Same and Copy: both tracks in the output, the main one default, both with language.
+- [ ] A file whose folder or name has letters like ō or é: the encode finishes [log: "SVT paths staged"].
+- [ ] Workflow 4 on a 4K HDR film: KNLMeansCL and the measured plan in the log; colours and brightness
+      look like an ffmpeg tonemap of the same frame.
+- [ ] Add a folder of 20 files: the window keeps drawing; close and open again: the queue is back at once.
+- [ ] Dropping a file on master_encode.bat only says to open RazAV1.cmd.
+
 ## Encodes (one of each)
 - [ ] Film, RAZ Triangle, adaptive grain: finishes, log next to output, quality score shown.
 - [ ] TV episode, Simple view, Balanced.

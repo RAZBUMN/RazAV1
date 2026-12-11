@@ -27,6 +27,8 @@ knlm_scale=1.0
 knlm_protect=1
 # skin protection: skin-coloured areas keep part of the source, so faces keep their texture [1 = on, 0 = off]
 knlm_skin=1
+# 1.1.1: dim areas keep part of the source, brightness and colour [faces and colours under coloured light]
+knlm_lowlight=1
 # measured plan: how much of each scene's grain is removed [60, 70, 80 or 90 percent of its energy];
 # the rest stays as real grain, the removed part comes back as film grain synthesis
 knlm_remove=80
@@ -52,6 +54,8 @@ crop=auto
 grain_iso=
 # 1.1: grain amount, percent of the removed grain that is put back [80, 100, 120 or 150]
 grain_strength=100
+# 1.1.1: how the grain clumps: auto [measured with the film], fine [1.1], medium or coarse
+grain_shape=auto
 # v1: keyframes on scene cuts [1 = on, experimental]
 scene_kf=0
 # v1: audio [blank = Settings > Defaults]: audio_format opus or copy, audio_channels auto, keep or stereo,
@@ -60,6 +64,11 @@ audio_format=
 audio_channels=
 audio_kbps=
 audio_norm=
+# 1.1.1 [blank = Settings > Defaults]: audio_loudness -16, -18 or -20 LUFS, audio_dialogue 0, 2 or 4 dB on the centre channel
+audio_loudness=
+audio_dialogue=
+# 1.1.1-rc5 [blank = off]: audio_second off, same [a second language, processed like the main track] or copy [kept as it is]
+audio_second=
 # v1: output [blank = Settings > Defaults]: out_dir a folder, out_name e.g. {name}_AV1_{res}_{grain}, out_exists number, skip or replace
 out_dir=
 out_name=

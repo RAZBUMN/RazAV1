@@ -1,5 +1,5 @@
 <#
-  av1_helper.ps1  -  helper and GUI for master_encode.bat  [RazAV1 1.0]
+  av1_helper.ps1  -  the RazAV1 window, and the helper modes master_encode.bat runs
 
   Keep this file next to master_encode.bat, with the profiles folder beside them.
   bin, tables and vs folders next to it [the portable pack] are used before any installed copies.
@@ -9,29 +9,27 @@
     analyze    one decode of the film: scene cuts plus a grain sample every second, grouped into segments,
                written as plan.csv [cuts.txt and noise.txt are kept so a second analysis is instant]
     summary    print a readable overview of plan.csv
-    build      turn plan.csv into denoise.cmd (ffmpeg sendcmd file) and grain_timed.tbl (timed SVT-AV1 table)
-    lookup     print "level iso hqdn3d-strengths table-path" for the segment at a given time (used by probes)
+    build      turn plan.csv into grain_timed.tbl (timed SVT-AV1 grain table)
+    lookup     print "level iso table-path" for the segment at a given time (used by probes)
     table      print "path|exact, made, nearest or legacy|1 if the table matches HDR/SDR" for one ISO [made = generated now]
     tables     generate the baseline set of photon noise grain tables into -TableDir
     keyframes  write the frame numbers of the main scene cuts to -OutFile [for --force-key-frames]
     srcinfo    print size, HDR kind, Dolby Vision profile, mastering display, light levels and a suggested workflow
-    audiolist  list the audio tracks and pick one (preferred language, not commentary, default flag, most channels)
     probes     choose probe start times: no intro or end credits, starting on scene cuts, every denoise level covered
     watch      background job: CPU enforcer (priority, EcoQoS, cores) plus progress and ETA in the window title
     notify     Windows notification and a short beep
-    power      sleep the PC
-    sendto     put a shortcut to the encoder in the right-click Send To menu
     estimate   size and time estimate from the probes, weighted by how much of the film each denoise level covers
-    vpy        write the VapourSynth script [crop, scale, KNLMeansCL per-scene denoise] for one film
+    vpy        write the VapourSynth script [crop, HDR to SDR tonemap, scale, KNLMeansCL per scene] for one film
+    index      open the source once through VapourSynth in the background, so its index is ready early
     vscheck    is VapourSynth there with KNLMeansCL and a source plugin?
     gputest    time KNLMeansCL on every OpenCL GPU and print the fastest device
-    calibrate  v7: KNLMeansCL strength per denoise level that leaves as much grain as hqdn3d [cached per film]
-    quality    v7: VMAF [or SSIM] of every probe against the source after the same crop and scale
+    calibrate  measure the film's grain: how much of it KNLMeansCL removes at each strength [cached per film]
+    quality    VMAF [or SSIM] and CAMBI of every probe against the source after the same crop and scale
     gui        the window
 
-  plan.csv columns: start,end,noise,level9,iso     (times in seconds)
-  You can edit level (1-9) and iso (any of 100 to 6400) by hand in Notepad, then run build again.
-  Plans from before 1.1 [header ...,level,iso, levels 1-5] are converted to the nine levels when read.
+  plan.csv columns: start,end,noise,level9,iso_table     (times in seconds)
+  Edit grain plan in the window changes level (0-9) and iso_table per scene. Plans from before 1.1 are
+  not read: the film is analysed again [its scene scan is reused].
 
   Grain tables are found by name: <width>x<height>-SRGB-ISO400.tbl [SDR], -PQ- [HDR10] and -HLG-.
   Older names keep working: ...ISO400.tbl for SDR, ...ISO400_HDR.tbl or -BT2020- for HDR10.
@@ -40,7 +38,7 @@
 #>
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('analyze', 'summary', 'build', 'lookup', 'table', 'tables', 'keyframes', 'srcinfo', 'audiolist', 'probes', 'watch', 'notify', 'power', 'sendto', 'estimate', 'vpy', 'vscheck', 'gputest', 'calibrate', 'quality', 'gui')]
+    [ValidateSet('analyze', 'summary', 'build', 'lookup', 'table', 'tables', 'keyframes', 'srcinfo', 'probes', 'watch', 'notify', 'estimate', 'vpy', 'index', 'vscheck', 'gputest', 'calibrate', 'quality', 'gui')]
     [string]$Mode,
     [string]$Source = '',
     [string]$WorkDir = '',
@@ -53,7 +51,6 @@ param(
     [double]$MaxSeg = 90,
     [double]$SplitRatio = 1.4,
     [int]$MaxSamples = 8,
-    [double]$SampleLen = 3.0,
     [double]$Gain = 3.0,
     [int]$MaxStep = 2,
     [string]$TableDir = 'C:\GrainTables',
@@ -74,17 +71,20 @@ param(
     [ValidateSet('max', 'normal', 'low', 'off')][string]$CpuMode = 'max',
     [string]$Title = '',
     [string]$Text = '',
-    [string]$Action = '',
-    [string]$Target = '',
     [string]$Fps = '24000/1001',
     [double]$NoiseEvery = 1.0,
     [int]$Level = 7,
     [int]$ScaleW = 0,
     [string]$CropBox = '',
     [int]$DeviceId = 0,
-    [string]$HList = '0.40,0.60,0.80,1.10,1.45',
     [double]$ChromaH = 1.0,
     [string]$Denoiser = 'knlm',
+    # rc9: 1 = HDR to SDR tonemap in VapourSynth [workflow 4]
+    [int]$Tonemap = 0,
+    # 1.1.1: the source's HDR kind, MaxCLL and mastering display, from the engine [ffprobe runs when empty]
+    [string]$HdrKind = '',
+    [string]$Cll = '',
+    [string]$Mdcv = '',
     [string]$Vspipe = 'vspipe',
     [string]$PointsFile = '',
     [string]$ProbeDir = '',
@@ -105,6 +105,8 @@ param(
     [string]$Protect = '0',
     [string]$Skin = '0',
     [string]$Remove = '',
+    [string]$GrainShape = 'auto',
+    [string]$LowLight = '0',
     [double]$MinKfGap = 2.0,
     [double]$SoftThreshold = 0.12
 )
@@ -115,41 +117,35 @@ $inv = [System.Globalization.CultureInfo]::InvariantCulture
 # ---------------------------------------------------------------------------------------------
 # Tunables
 # ---------------------------------------------------------------------------------------------
-# hqdn3d strengths per level: luma_spatial, chroma_spatial, luma_tmp, chroma_tmp. Only workflow 4 [HDR to SDR
-# tonemap, which filters in ffmpeg] uses hqdn3d since 1.1. Levels 5-9 are the classic levels 1-5 of v4.3.
-$LevelHq = @{
-    0 = @(0.0, 0.0, 0.0, 0.0)
-    1 = @(0.3, 0.2, 0.7, 0.6)
-    2 = @(0.5, 0.4, 0.9, 0.8)
-    3 = @(0.7, 0.5, 1.3, 1.1)
-    4 = @(1.0, 0.8, 1.8, 1.5)
-    5 = @(1.5, 1.2, 2.5, 2.0)
-    6 = @(2.2, 1.8, 3.5, 2.7)
-    7 = @(3.0, 2.5, 4.5, 3.5)
-    8 = @(5.0, 4.0, 7.0, 5.5)
-    9 = @(6.5, 5.2, 9.0, 7.0)
-}
-
 # 1.1: denoise levels 0-9 on one fixed ladder of KNLMeansCL strengths [about 32% per step]. Level 0 is
 # no denoise. Levels 5-9 are the strengths of 1.0 [0.70 to 2.20]; 1-4 are lighter, for clean films.
 $LevelMax = 9
 $HLadder = @(0.0, 0.25, 0.33, 0.44, 0.57, 0.76, 1.00, 1.32, 1.75, 2.30)
-# The film-relative plan [used when the film's grain was not measured, and for workflow 4]: one level is
+# The film-relative plan [used when the film's grain is not measured]: one level is
 # one octave of grain ISO, as in v4.3
 $LevelStep = 1.0
 # 1.1 plans: the iso column is the table's own ISO at 100% grain [no hidden multiplier]
 $PlanHeader = 'start,end,noise,level9,iso_table'
 # Measured plan: how much of the grain [its energy] the denoiser removes, and the strongest level it may use
 $RemoveShare = 0.8
-# 1.1: -Remove 60-95 [percent] or 0.6-0.95 sets it per file
+# rc8: above one octave over the film's typical grain, the grain put back grows at this rate [1 = off]
+$SpikeTame = 0.5
+# rc8: protected areas [edges, skin, dim areas] get this share of the scene's denoise strength instead of
+# the untouched source, so they keep their detail but not all of their grain
+$LightShare = 0.57
+# 1.1: -Remove 60-100 [percent] or 0.6-1.0 sets it per file
 if ($Remove -ne '') {
     $rv = 0.0
     if ([double]::TryParse($Remove, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$rv)) {
         if ($rv -gt 1.0) { $rv = $rv / 100.0 }
-        if ($rv -ge 0.3 -and $rv -le 0.95) { $RemoveShare = $rv }
+        # rc8: 95% and 100% are offered. 100% means as close to all of it as the measurement allows
+        # [98% of the grain energy]: all of it would flatten the picture underneath with it.
+        if ($rv -gt 0.98) { $rv = 0.98 }
+        if ($rv -ge 0.3) { $RemoveShare = $rv }
     }
 }
-$TopLevel = 8
+# rc8: the strongest level is open to the measured plan too [the grainiest scenes stopped at level 8]
+$TopLevel = 9
 # Film-relative plan only: synthesis gave back about half of the removed grain at the plan ISO in 1.0
 $RelGrainMul = 2.8
 
@@ -166,11 +162,6 @@ $cutsFile = ''
 # ---------------------------------------------------------------------------------------------
 function Fmt3([double]$x) { return $x.ToString('0.000', $inv) }
 function Fmt1([double]$x) { return $x.ToString('0.0', $inv) }
-
-function Get-HqString([int]$level) {
-    $v = $LevelHq[[math]::Min($LevelMax, [math]::Max(0, $level))]
-    return ((Fmt1 $v[0]) + ':' + (Fmt1 $v[1]) + ':' + (Fmt1 $v[2]) + ':' + (Fmt1 $v[3]))
-}
 
 # Grain ISO per denoise level for the film-relative plan: one octave per level, ISO 400 at level 7
 function Get-IsoForLevel([int]$level) {
@@ -348,7 +339,80 @@ function Quote-Arg([string]$a) {
     return $a
 }
 
+# 1.1.1: ffprobe answers about a file are kept per file version [path, size and date] for the window's life,
+# filled ahead of time by Prefetch-Probes [several files at once] and saved with the queue, so a file is not
+# read again when it is added, shown or restored. Only ffprobe runs whose last argument is an existing file.
+$script:ProbeCache = @{}
+$ProbeSets = @(
+    @('-v', 'error', '-select_streams', 'v:0', '-show_streams', '-show_format', '-of', 'json'),
+    @('-v', 'error', '-select_streams', 'v:0', '-read_intervals', '%+#3', '-show_frames', '-of', 'json'),
+    @('-v', 'error', '-select_streams', 'a', '-show_streams', '-of', 'json'),
+    @('-v', 'error', '-select_streams', 's', '-show_streams', '-of', 'json')
+)
+
+function Get-ProbeKey([string]$exe, [string[]]$argv) {
+    if ($null -eq $argv -or $argv.Count -lt 2) { return $null }
+    if ([System.IO.Path]::GetFileNameWithoutExtension($exe) -ne 'ffprobe') { return $null }
+    try {
+        $fi = New-Object System.IO.FileInfo($argv[$argv.Count - 1])
+        if (-not $fi.Exists) { return $null }
+        return ($fi.FullName + '|' + $fi.Length + '|' + $fi.LastWriteTimeUtc.Ticks + '|' + (($argv[0..($argv.Count - 2)]) -join ' '))
+    }
+    catch { return $null }
+}
+
+function New-NativeStart([string]$exe, [string[]]$argv, [string]$cwd = '') {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.Arguments = (($argv | ForEach-Object { Quote-Arg $_ }) -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $psi.CreateNoWindow = $true
+    if ($cwd -ne '') { $psi.WorkingDirectory = $cwd }
+    $p = [System.Diagnostics.Process]::Start($psi)
+    return (New-Object PSObject -Property @{ P = $p; OutTask = $p.StandardOutput.ReadToEndAsync(); ErrTask = $p.StandardError.ReadToEndAsync() })
+}
+
+# Runs the four ffprobe reads of every file not cached yet, up to 6 at a time, while the window keeps drawing
+function Prefetch-Probes([string[]]$paths) {
+    $todo = New-Object System.Collections.Generic.Queue[object]
+    try { $ffprobe = Get-Tool 'ffprobe' } catch { return }
+    foreach ($path in $paths) {
+        foreach ($set in $ProbeSets) {
+            $argv = [string[]]($set + @($path))
+            $key = Get-ProbeKey $ffprobe $argv
+            if ($null -ne $key -and -not $script:ProbeCache.ContainsKey($key)) { $todo.Enqueue(@($key, $argv)) }
+        }
+    }
+    $total = $todo.Count
+    if ($total -eq 0) { return }
+    $running = New-Object System.Collections.Generic.List[object]
+    $done = 0
+    while ($todo.Count -gt 0 -or $running.Count -gt 0) {
+        while ($running.Count -lt 6 -and $todo.Count -gt 0) {
+            $job = $todo.Dequeue()
+            try { $r = New-NativeStart $ffprobe $job[1]; $r | Add-Member -NotePropertyName Key -NotePropertyValue $job[0]; $running.Add($r) } catch { $done++ }
+        }
+        for ($i = $running.Count - 1; $i -ge 0; $i--) {
+            $r = $running[$i]
+            if ($r.P.HasExited -and $r.OutTask.IsCompleted -and $r.ErrTask.IsCompleted) {
+                if ($r.P.ExitCode -eq 0) { $script:ProbeCache[$r.Key] = New-Object PSObject -Property @{ Out = $r.OutTask.Result; Err = $r.ErrTask.Result; Code = 0 } }
+                $running.RemoveAt($i)
+                $done++
+            }
+        }
+        if ($null -ne $G -and $null -ne $G.txtStage) { $G.txtStage.Text = ((T 'Reading file {0} of {1}: {2}') -f ([math]::Ceiling($done / $ProbeSets.Count)), ([math]::Ceiling($total / $ProbeSets.Count)), '') }
+        if ($script:GuiPump) { Pump-Ui }
+        Start-Sleep -Milliseconds 30
+    }
+}
+
 function Invoke-Native([string]$exe, [string[]]$argv, [string]$cwd = '') {
+    $key = Get-ProbeKey $exe $argv
+    if ($null -ne $key -and $script:ProbeCache.ContainsKey($key)) { return $script:ProbeCache[$key] }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $exe
     $psi.Arguments = (($argv | ForEach-Object { Quote-Arg $_ }) -join ' ')
@@ -365,10 +429,39 @@ function Invoke-Native([string]$exe, [string[]]$argv, [string]$cwd = '') {
     # In the window, keep it responsive while the program runs [GPU test, version checks, ...]
     if ($script:GuiPump) { while (-not $p.HasExited) { Pump-Ui; Start-Sleep -Milliseconds 40 } }
     $p.WaitForExit()
-    return (New-Object PSObject -Property @{ Out = $outTask.Result; Err = $errTask.Result; Code = $p.ExitCode })
+    $res = New-Object PSObject -Property @{ Out = $outTask.Result; Err = $errTask.Result; Code = $p.ExitCode }
+    if ($null -ne $key -and $res.Code -eq 0) { $script:ProbeCache[$key] = $res }
+    return $res
 }
 
 function Get-Tool([string]$name) { return (Get-Command $name -ErrorAction Stop).Source }
+
+# 1.1.1: the C# helpers are compiled once into a small DLL in %LOCALAPPDATA%\RazAV1\types [named by a hash
+# of their source, so a new version compiles its own] and loaded from there, instead of being compiled again
+# by every helper process. Anything going wrong falls back to compiling in memory as before.
+function Add-CachedType([string]$typeName, [string]$source, [string[]]$refs = @()) {
+    if ($typeName -as [type]) { return }
+    $dll = $null
+    try {
+        $dir = Join-Path $env:LOCALAPPDATA 'RazAV1\types'
+        $sha = [System.Security.Cryptography.SHA1]::Create()
+        $hash = ([BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($source + '|' + ($refs -join ','))))).Replace('-', '').Substring(0, 16)
+        $dll = Join-Path $dir ($typeName + '_' + $hash + '.dll')
+        if (-not (Test-Path -LiteralPath $dll)) {
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            if ($refs.Count -gt 0) { Add-Type -TypeDefinition $source -Language CSharp -ReferencedAssemblies $refs -OutputAssembly $dll -OutputType Library }
+            else { Add-Type -TypeDefinition $source -Language CSharp -OutputAssembly $dll -OutputType Library }
+        }
+        if (-not ($typeName -as [type])) { Add-Type -Path $dll }
+    }
+    catch {
+        # a broken cache file [a stopped compile] is removed, so the next start builds it again
+        try { if ($null -ne $dll -and -not ($typeName -as [type])) { Remove-Item -LiteralPath $dll -Force -ErrorAction SilentlyContinue } } catch { }
+    }
+    if ($typeName -as [type]) { return }
+    if ($refs.Count -gt 0) { Add-Type -TypeDefinition $source -Language CSharp -ReferencedAssemblies $refs }
+    else { Add-Type -TypeDefinition $source -Language CSharp }
+}
 
 function Get-Json($result) {
     if ($null -eq $result -or $null -eq $result.Out -or $result.Out.Trim() -eq '') { return $null }
@@ -786,6 +879,206 @@ public static class GrainNoise
         lock (errB) { return errB.ToString(); }
     }
 
+    // 1.1.1 grain shape. Reads y4m GRAY16 frames that hold the grain alone [residual + 32768; 0 = not
+    // measured there: edges, deep shadows, clipped highlights] and averages the products of each pixel with
+    // its neighbours up to ly rows above and lx columns either side. Every second row and column is a centre.
+    // Returns (ly + 1) * (2 lx + 1) values [index dy * (2 lx + 1) + dx + lx, the neighbour at row - dy,
+    // column + dx], then the number of frames read. Empty when nothing could be read.
+    public static double[] ShapeStats(string exe, string arguments, int ly, int lx)
+    {
+        LastMessage = "";
+        ProcessStartInfo psi = new ProcessStartInfo(exe, arguments);
+        psi.UseShellExecute = false;
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
+        psi.CreateNoWindow = true;
+        StringBuilder err = new StringBuilder();
+        Process p = new Process();
+        p.StartInfo = psi;
+        p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+        {
+            if (e.Data != null) { lock (err) { err.AppendLine(e.Data); } }
+        };
+        p.Start();
+        p.BeginErrorReadLine();
+        int nw = 2 * lx + 1;
+        double[] sum = new double[(ly + 1) * nw];
+        long[] cnt = new long[(ly + 1) * nw];
+        int frames = 0;
+        try
+        {
+            Stream o = p.StandardOutput.BaseStream;
+            string header = ReadLine(o);
+            if (header != null && header.StartsWith("YUV4MPEG2"))
+            {
+                int w = 0;
+                int h = 0;
+                bool wide = false;
+                string[] toks = header.Split(' ');
+                for (int i = 0; i < toks.Length; i++)
+                {
+                    string t = toks[i];
+                    if (t.Length > 1 && t[0] == 'W') { int.TryParse(t.Substring(1), out w); }
+                    else if (t.Length > 1 && t[0] == 'H') { int.TryParse(t.Substring(1), out h); }
+                    else if (t.StartsWith("Cmono") && t.Length > 5) { wide = true; }
+                }
+                if (w >= 32 && h >= 32 && wide)
+                {
+                    byte[] buf = new byte[w * h * 2];
+                    int[] v = new int[w * h];
+                    while (true)
+                    {
+                        string fl = ReadLine(o);
+                        if (fl == null || !fl.StartsWith("FRAME")) { break; }
+                        if (!ReadFully(o, buf, buf.Length)) { break; }
+                        for (int i = 0; i < v.Length; i++) { v[i] = buf[2 * i] | (buf[2 * i + 1] << 8); }
+                        for (int y = ly; y < h; y += 2)
+                        {
+                            for (int x = lx; x < w - lx; x += 2)
+                            {
+                                int c = v[y * w + x];
+                                if (c == 0) { continue; }
+                                double a = c - 32768;
+                                for (int dy = 0; dy <= ly; dy++)
+                                {
+                                    int row = (y - dy) * w + x;
+                                    int dx0 = (dy == 0) ? 0 : -lx;
+                                    for (int dx = dx0; dx <= lx; dx++)
+                                    {
+                                        int nb = v[row + dx];
+                                        if (nb == 0) { continue; }
+                                        int k = dy * nw + dx + lx;
+                                        sum[k] += a * (nb - 32768);
+                                        cnt[k]++;
+                                    }
+                                }
+                            }
+                        }
+                        frames++;
+                    }
+                }
+                else { LastMessage = "the grain shape stream is not 16-bit grey"; }
+            }
+            else { LastMessage = "no video data from vspipe"; }
+        }
+        finally
+        {
+            try
+            {
+                if (!p.WaitForExit(15000)) { p.Kill(); }
+                p.WaitForExit();
+            }
+            catch { }
+        }
+        if (frames == 0 || cnt[lx] < 1000)
+        {
+            lock (err) { LastMessage = LastMessage + " " + err.ToString(); }
+            return new double[0];
+        }
+        double[] r = new double[(ly + 1) * nw + 1];
+        for (int k = 0; k < sum.Length; k++) { r[k] = (cnt[k] > 0) ? sum[k] / cnt[k] : 0.0; }
+        // the row of the pixel itself was only gathered to the right; the left side mirrors it
+        for (int dx = 1; dx <= lx; dx++) { r[lx - dx] = r[lx + dx]; }
+        r[r.Length - 1] = frames;
+        return r;
+    }
+
+    // Average product at offset (oy, ox) [neighbour minus pixel] from ShapeStats' table
+    static double At(double[] r, int ly, int lx, int oy, int ox)
+    {
+        if (oy > 0) { oy = -oy; ox = -ox; }
+        int dy = -oy;
+        if (dy > ly || ox > lx || ox < -lx) { return 0.0; }
+        return r[dy * (2 * lx + 1) + ox + lx];
+    }
+
+    // AV1 film grain AR coefficients for the luma grain, in the order AV1 uses [rows -lag..0, columns
+    // -lag..lag, up to the pixel itself], from the normal equations; damp adds a little to the diagonal so
+    // the filter stays tame. Empty when the system cannot be solved.
+    public static double[] SolveAr(double[] r, int ly, int lx, int lag, double damp)
+    {
+        int n = 2 * lag * (lag + 1);
+        int[] oy = new int[n];
+        int[] ox = new int[n];
+        int q = 0;
+        for (int y = -lag; y <= 0; y++)
+        {
+            for (int x = -lag; x <= lag; x++)
+            {
+                if (y == 0 && x == 0) { break; }
+                oy[q] = y; ox[q] = x; q++;
+            }
+        }
+        double r0 = At(r, ly, lx, 0, 0);
+        if (r0 <= 0) { return new double[0]; }
+        double[,] m = new double[n, n + 1];
+        for (int j = 0; j < n; j++)
+        {
+            for (int k = 0; k < n; k++) { m[j, k] = At(r, ly, lx, oy[j] - oy[k], ox[j] - ox[k]) / r0; }
+            m[j, j] += damp;
+            m[j, n] = At(r, ly, lx, oy[j], ox[j]) / r0;
+        }
+        for (int c = 0; c < n; c++)
+        {
+            int best = c;
+            for (int i = c + 1; i < n; i++) { if (Math.Abs(m[i, c]) > Math.Abs(m[best, c])) { best = i; } }
+            if (Math.Abs(m[best, c]) < 1e-12) { return new double[0]; }
+            if (best != c) { for (int k = 0; k <= n; k++) { double t = m[c, k]; m[c, k] = m[best, k]; m[best, k] = t; } }
+            for (int i = 0; i < n; i++)
+            {
+                if (i == c) { continue; }
+                double f = m[i, c] / m[c, c];
+                if (f == 0.0) { continue; }
+                for (int k = c; k <= n; k++) { m[i, k] -= f * m[c, k]; }
+            }
+        }
+        double[] a = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            a[i] = m[i, n] / m[i, i];
+            if (double.IsNaN(a[i]) || double.IsInfinity(a[i])) { return new double[0]; }
+        }
+        return a;
+    }
+
+    // How much the AR filter raises the grain [standard deviation ratio on a filtered test block, the way
+    // the decoder builds its grain]. Large or endless values mean the filter runs away.
+    public static double Gain(double[] a, int lag)
+    {
+        int w = 96;
+        int h = 96;
+        double[] g = new double[w * h];
+        Random rnd = new Random(7391);
+        double s2 = 0.0;
+        int cn = 0;
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                double u1 = 1.0 - rnd.NextDouble();
+                double u2 = rnd.NextDouble();
+                double v = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+                if (y >= lag && x >= lag && x < w - lag)
+                {
+                    int k = 0;
+                    for (int dy = -lag; dy <= 0; dy++)
+                    {
+                        for (int dx = -lag; dx <= lag; dx++)
+                        {
+                            if (dy == 0 && dx == 0) { break; }
+                            v += a[k++] * g[(y + dy) * w + x + dx];
+                        }
+                    }
+                }
+                g[y * w + x] = v;
+                if (y >= 24 && x >= 24 && x < w - 24) { s2 += v * v; cn++; }
+            }
+        }
+        double sd = Math.Sqrt(s2 / Math.Max(1, cn));
+        if (double.IsNaN(sd) || double.IsInfinity(sd)) { return 1e9; }
+        return sd;
+    }
+
     static string ReadLine(Stream s)
     {
         StringBuilder sb = new StringBuilder();
@@ -901,7 +1194,7 @@ public static class PhotonNoise
 $TfNames = @('SRGB', 'PQ', 'HLG')
 
 function Get-PhotonLines([int]$w, [int]$h, [int]$iso, [int]$tf) {
-    if (-not ('PhotonNoise' -as [type])) { Add-Type -TypeDefinition $photonSource -Language CSharp }
+    Add-CachedType 'PhotonNoise' $photonSource
     return , ([PhotonNoise]::Lines($w, $h, $iso, $tf))
 }
 
@@ -1202,7 +1495,7 @@ function Invoke-Analyze {
     if (($Source -eq '') -or (-not (Test-Path -LiteralPath $Source))) { throw 'Source file not found.' }
     if ($Duration -le 5) { throw 'Pass the film length in seconds with -Duration.' }
     $ffmpegPath = (Get-Command ffmpeg -ErrorAction Stop).Source
-    if (-not ('GrainNoise' -as [type])) { Add-Type -TypeDefinition $noiseSource -Language CSharp }
+    Add-CachedType 'GrainNoise' $noiseSource
 
     $noiseFile = Join-Path $WorkDir 'noise.txt'
     $every = [math]::Max(0.25, $NoiseEvery)
@@ -1224,7 +1517,8 @@ function Invoke-Analyze {
     }
     else {
         $rateText = $rate.ToString('0.####', $inv)
-        $fc = "[0:v:0]split=2[sc][nz];[sc]" + (Get-SceneFilter $Crop) + ";[nz]$PreFilter,fps=$rateText,format=gray10le[out]"
+        # 1.1.1: one frame per second is kept before the crop, scale and tonemap, not after
+        $fc = "[0:v:0]split=2[sc][nz];[sc]" + (Get-SceneFilter $Crop) + ";[nz]fps=$rateText,$PreFilter,format=gray10le[out]"
         $argLine = "-hide_banner -nostdin -nostats -i `"$Source`" -filter_complex `"$fc`" -map `"[out]`" -an -sn -pix_fmt gray10le -strict -1 -f yuv4mpegpipe -"
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $vals = [GrainNoise]::Scan($ffmpegPath, $argLine, $rate, $Duration)
@@ -1336,8 +1630,15 @@ function Invoke-Analyze {
         if ($posIso.Count -gt 0) { $isoBase = Get-Median ([double[]]$posIso) }
         if ($isoBase -lt 25) { $isoBase = 25.0 }
         for ($i = 0; $i -lt $segs.Count; $i++) { $oc[$i] = [math]::Log([math]::Max(25.0, $isoRaw[$i]) / $isoBase, 2) }
+        # rc8 grain spike taming: past one octave above the typical scene, the grain put back grows half as
+        # fast [ISO 5800 against a typical 500 becomes about 2300], so very grainy shots do not jump out
+        $tamed = 0
+        for ($i = 0; $i -lt $segs.Count; $i++) {
+            if ($oc[$i] -gt 1.0) { $oc[$i] = 1.0 + ($oc[$i] - 1.0) * $SpikeTame; $tamed++ }
+        }
         Write-Host ("  Measured plan: the grain of every scene sets its denoise strength [{0}% of the grain energy removed, at most level {1}]; the grain put back is what was removed. Typical scene: ISO {2}." -f [math]::Round(100 * $RemoveShare), $TopLevel, [math]::Round($isoBase))
         if ($hs -gt 0) { Write-Host ("  {0} grainy segments reached the strongest level allowed; they keep a little more of their own grain." -f $hs) }
+        if ($tamed -gt 0) { Write-Host ("  {0} segments are over an octave grainier than the typical scene; they get less grain put back [spike taming]." -f $tamed) }
     }
     else {
         # 4. film-relative plan [no grain measurement]: noise -> level against the film's own median
@@ -1406,6 +1707,11 @@ function Invoke-Analyze {
         $out += ((Fmt3 $segs[$i][0]) + ',' + (Fmt3 $segs[$i][1]) + ',' + (Fmt3 $nz) + ',' + $lv[$i] + ',' + $isoOf[$i])
     }
     [System.IO.File]::WriteAllLines($planCsv, [string[]]$out)
+    # rc8: which logic and removal share made the plan [the .bat analyses again when either differs]
+    $sharePct = [math]::Round(100 * $RemoveShare)
+    $rq = To-Num $Remove
+    if ($rq -gt 0) { if ($rq -le 1.0) { $rq = $rq * 100.0 }; $sharePct = [math]::Round($rq) }
+    try { [System.IO.File]::WriteAllLines((Join-Path $WorkDir 'plan_rc8.txt'), [string[]]@(('share=' + $sharePct))) } catch { }
     Write-Host "  Plan written: $planCsv"
 }
 
@@ -1470,22 +1776,6 @@ function Invoke-Summary {
 function Invoke-Build {
     $rows = Read-Plan
 
-    # denoise.cmd for ffmpeg's sendcmd filter (targets the hqdn3d@dn instance)
-    $cmd = New-Object System.Collections.Generic.List[string]
-    $prev = 0
-    for ($i = 0; $i -lt $rows.Count; $i++) {
-        $lvl = [int]$rows[$i].Level
-        if ($lvl -ne $prev) {
-            $t = 0.0
-            if ($i -gt 0) { $t = [double]$rows[$i].Start }
-            $v = $LevelHq[$lvl]
-            $cmd.Add((Fmt3 $t) + ' hqdn3d@dn luma_spatial ' + (Fmt1 $v[0]) + ', hqdn3d@dn chroma_spatial ' + (Fmt1 $v[1]) + ', hqdn3d@dn luma_tmp ' + (Fmt1 $v[2]) + ', hqdn3d@dn chroma_tmp ' + (Fmt1 $v[3]) + ';')
-            $prev = $lvl
-        }
-    }
-    $cmdPath = Join-Path $WorkDir 'denoise.cmd'
-    [System.IO.File]::WriteAllLines($cmdPath, $cmd.ToArray())
-
     # grain_timed.tbl: one E event per run of rows with the same ISO tier
     $blocks = New-Object System.Collections.ArrayList
     for ($i = 0; $i -lt $rows.Count; $i++) {
@@ -1498,10 +1788,13 @@ function Invoke-Build {
     $tables = @{}
     $warn = @()
     $made = @()
+    # 1.1.1: the grain shape measured with the film [measured plans only: -Model is the calibration file]
+    $shape = Read-ShapeFile $Model
+    $dim = Get-DimCorrection
     foreach ($b in $blocks) {
         if (-not $tables.ContainsKey($b.Iso)) {
             $res = Resolve-Table $b.Iso
-            $tables[$b.Iso] = Get-TableParams $res.Path
+            $tables[$b.Iso] = Set-DimLines (Set-ShapeLines (Get-TableParams $res.Path) $shape) $dim
             if ($res.Made) { $made += ('ISO' + $b.Iso) }
             if (-not $res.Exact) { $warn += ("ISO{0}: no exact {1}x{2} table, using {3}" -f $b.Iso, $OutW, $OutH, $res.Path) }
             if (-not $res.HdrMatch) { $warn += ("ISO{0}: no table with the right transfer [HDR/SDR] found, so another one is used" -f $b.Iso) }
@@ -1523,22 +1816,23 @@ function Invoke-Build {
     $tblPath = Join-Path $WorkDir 'grain_timed.tbl'
     [System.IO.File]::WriteAllLines($tblPath, $tbl.ToArray())
 
-    Write-Host ("  Wrote {0} denoise changes: {1}" -f $cmd.Count, $cmdPath)
     Write-Host ("  Wrote {0} grain events:    {1}" -f $blocks.Count, $tblPath)
+    if ($null -ne $shape) { Write-Host ("  Grain shape: clumped like the film's own grain [AV1 grain filter, {0} coefficients]" -f $shape.Ar.Count) }
+    if ($null -ne $dim) { Write-Host ("  Dark tones: low-light protection keeps {0}% of their grain, so {1}% less grain is put back there." -f [math]::Round(100 * $dim.KeptE), [math]::Round(100 * (1.0 - $dim.MinF))) }
     if ((Get-GrainPct) -ne 100) { Write-Host ("  Grain amount {0}%: ISO 400 in the plan = ISO {1} in the table." -f (Get-GrainPct), (Get-GrainIso 400)) }
     if ($made.Count -gt 0) { Write-Host ("  Made new {0}x{1} grain tables for: {2} [saved in tables\photon]" -f $OutW, $OutH, ($made -join ', ')) }
     foreach ($w in $warn) { Write-Host "  [WARNING] $w" }
 }
 
 # ---------------------------------------------------------------------------------------------
-# lookup  (stdout carries one line only: level iso hqdn3d-strengths table-path)
+# lookup  (stdout carries one line only: level iso table-path)
 # ---------------------------------------------------------------------------------------------
 function Invoke-Lookup {
     $rows = Read-Plan
     $mid = $At + ($Length / 2.0)
     $row = Get-RowAt $rows $mid
     $res = Resolve-Table (Get-GrainIso ([int]$row.Iso))
-    Write-Output ('{0} {1} {2} {3}' -f $row.Level, (Get-GrainIso ([int]$row.Iso)), (Get-HqString ([int]$row.Level)), $res.Path)
+    Write-Output ('{0} {1} {2}' -f $row.Level, (Get-GrainIso ([int]$row.Iso)), $res.Path)
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -1655,7 +1949,7 @@ function Add-SideData($info, $list) {
 function Get-SourceInfo([string]$path) {
     if (($path -eq '') -or (-not (Test-Path -LiteralPath $path))) { throw 'Source file not found.' }
     $ffprobe = Get-Tool 'ffprobe'
-    $j = Get-Json (Invoke-Native $ffprobe @('-v', 'error', '-select_streams', 'v:0', '-show_streams', '-show_format', '-of', 'json', $path))
+    $j = Get-Json (Invoke-Native $ffprobe ([string[]]($ProbeSets[0] + @($path))))
     if ($null -eq $j -or $null -eq $j.streams -or @($j.streams).Count -eq 0) { throw 'ffprobe found no video stream.' }
     $st = @($j.streams)[0]
     $w = [int]$st.width
@@ -1667,7 +1961,7 @@ function Get-SourceInfo([string]$path) {
     $info = @{ Md = $null; Cl = $null; Dv = $null; H10p = $false }
     Add-SideData $info $st.side_data_list
     # HEVC sources carry the HDR metadata in the frames, not in the container
-    $fj = Get-Json (Invoke-Native $ffprobe @('-v', 'error', '-select_streams', 'v:0', '-read_intervals', '%+#3', '-show_frames', '-of', 'json', $path))
+    $fj = Get-Json (Invoke-Native $ffprobe ([string[]]($ProbeSets[1] + @($path))))
     if ($null -ne $fj -and $null -ne $fj.frames) {
         foreach ($f in @($fj.frames)) { Add-SideData $info $f.side_data_list }
     }
@@ -1732,7 +2026,7 @@ function Invoke-SrcInfo {
 # ---------------------------------------------------------------------------------------------
 function Get-AudioTracks([string]$path) {
     $ffprobe = Get-Tool 'ffprobe'
-    $j = Get-Json (Invoke-Native $ffprobe @('-v', 'error', '-select_streams', 'a', '-show_streams', '-of', 'json', $path))
+    $j = Get-Json (Invoke-Native $ffprobe ([string[]]($ProbeSets[2] + @($path))))
     $streams = @()
     if ($null -ne $j -and $null -ne $j.streams) { $streams = @($j.streams) }
     $tracks = New-Object System.Collections.ArrayList
@@ -1768,25 +2062,27 @@ function Get-AudioTracks([string]$path) {
     return (New-Object PSObject -Property @{ Tracks = $tracks; Pick = $best })
 }
 
-function Invoke-AudioList {
-    $a = Get-AudioTracks $Source
-    if ($a.Tracks.Count -eq 0) {
-        Write-Output 'L|[no audio tracks]'
-        Write-Output 'PICK|-1'
-        return
+# 1.1.1-rc5: the second audio track. The best track in another language than the main one [not
+# commentary, then the default flag, then the most channels]; -1 when the file has no other language.
+function Get-SecondPick($tracks, [int]$main) {
+    $mainLang = ''
+    foreach ($t in $tracks) { if ([int]$t.Index -eq $main) { $mainLang = [string]$t.Lang } }
+    $best = -1
+    $bestScore = -1
+    foreach ($t in $tracks) {
+        if ([int]$t.Index -eq $main) { continue }
+        if ([string]$t.Lang -eq $mainLang -or [string]$t.Lang -eq 'und') { continue }
+        $score = [int]$t.Ch
+        if (-not ([string]$t.Title -match '(?i)comment')) { $score += 500 }
+        if ($t.Default) { $score += 100 }
+        if ($score -gt $bestScore) { $bestScore = $score; $best = [int]$t.Index }
     }
-    foreach ($t in $a.Tracks) {
-        $line = $t.Display
-        if ($t.Index -eq $a.Pick) { $line += '   <- auto pick' }
-        Write-Output ('L|' + $line)
-        Write-Output ('T|{0}|{1}' -f $t.Index, $t.Lang)
-    }
-    Write-Output ('PICK|{0}' -f $a.Pick)
+    return $best
 }
 
 function Get-SubTracks([string]$path) {
     $ffprobe = Get-Tool 'ffprobe'
-    $j = Get-Json (Invoke-Native $ffprobe @('-v', 'error', '-select_streams', 's', '-show_streams', '-of', 'json', $path))
+    $j = Get-Json (Invoke-Native $ffprobe ([string[]]($ProbeSets[3] + @($path))))
     $streams = @()
     if ($null -ne $j -and $null -ne $j.streams) { $streams = @($j.streams) }
     $tracks = New-Object System.Collections.ArrayList
@@ -2045,6 +2341,22 @@ function Invoke-Probes {
     }
     $fr = Get-FpsPair $Fps
     $lines = @($final | ForEach-Object { (Fmt3 $_) + ' ' + [string][long][math]::Round($_ * $fr[0] / $fr[1]) })
+    # 1.1.1: with a plan and the table folder, each probe's denoise level, grain ISO and table go on its line
+    # ["time frame level iso table"], so the engine needs no lookup per probe
+    if ($planPath -ne '' -and $TableDir -ne '' -and (Test-Path -LiteralPath $planPath)) {
+        try {
+            $script:planCsv = $planPath
+            $prow = Read-Plan
+            $withInfo = New-Object System.Collections.Generic.List[string]
+            for ($k = 0; $k -lt $final.Count; $k++) {
+                $r = Get-RowAt $prow ($final[$k] + $len / 2)
+                $giso = Get-GrainIso ([int]$r.Iso)
+                $withInfo.Add($lines[$k] + ' ' + $r.Level + ' ' + $giso + ' ' + (Resolve-Table $giso).Path)
+            }
+            $lines = $withInfo.ToArray()
+        }
+        catch { }
+    }
     [System.IO.File]::WriteAllLines($OutFile, [string[]]$lines)
     $cr = $dur
     if ($credAt -gt 0) { $cr = $credAt }
@@ -2101,7 +2413,7 @@ function Invoke-Watch {
     try { $parentPid = [int](Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId } catch { }
 
     $stripEco = ($CpuMode -eq 'max') -or ($CpuMode -eq 'normal')
-    if ($stripEco -and -not ('Win32Power' -as [type])) { Add-Type -TypeDefinition $powerSource -Language CSharp }
+    if ($stripEco) { Add-CachedType 'Win32Power' $powerSource }
     $prio = $null
     if ($CpuMode -eq 'max') { $prio = [System.Diagnostics.ProcessPriorityClass]::AboveNormal }
     elseif ($CpuMode -eq 'low') { $prio = [System.Diagnostics.ProcessPriorityClass]::BelowNormal }
@@ -2207,7 +2519,7 @@ function Invoke-Watch {
 }
 
 # ---------------------------------------------------------------------------------------------
-# notify, power, sendto
+# notify
 # ---------------------------------------------------------------------------------------------
 function Invoke-Notify {
     $shown = $false
@@ -2239,27 +2551,6 @@ function Invoke-Notify {
     }
     try { [Console]::Beep(880, 250); [Console]::Beep(1175, 350) } catch { }
 }
-
-function Invoke-Power {
-    if ($Action -ne 'sleep') { throw 'Only -Action sleep is supported.' }
-    Add-Type -AssemblyName System.Windows.Forms
-    [void][System.Windows.Forms.Application]::SetSuspendState([System.Windows.Forms.PowerState]::Suspend, $false, $false)
-}
-
-function Invoke-SendTo {
-    if (($Target -eq '') -or (-not (Test-Path -LiteralPath $Target))) { throw 'Target script not found.' }
-    $dir = [Environment]::GetFolderPath('SendTo')
-    $lnk = Join-Path $dir 'RazAV1.lnk'
-    $sh = New-Object -ComObject WScript.Shell
-    $s = $sh.CreateShortcut($lnk)
-    $s.TargetPath = $Target
-    $s.WorkingDirectory = Split-Path -Parent $Target
-    $s.Description = 'Encode the selected videos with RazAV1'
-    $s.Save()
-    Write-Host "Added to Send To: $lnk"
-    Write-Host 'Right-click one or more videos, or a folder, then Send to > RazAV1.'
-}
-
 
 # ---------------------------------------------------------------------------------------------
 # Shared small things for v5: frame rate, config, profiles
@@ -2301,7 +2592,6 @@ $ConfigDefaults = [ordered]@{
     PREF_LANG       = 'eng'
     AUTO_WAIT       = '60'
     DEFAULT_PROFILE = 'RAZ Triangle'
-    SVT_LAST_CHECK  = ''
     UPDATE_LAST_CHECK = ''
     SETUP_SHOWN     = ''
     FFMPEG_BUILD    = ''
@@ -2317,6 +2607,9 @@ $ConfigDefaults = [ordered]@{
     DEF_AUDIO_FORMAT   = 'opus'
     DEF_AUDIO_CHANNELS = 'auto'
     DEF_AUDIO_NORM     = '1'
+    DEF_AUDIO_LOUDNESS = '-18'
+    LOUD_DEFAULT_V     = '2'
+    DEF_AUDIO_DIALOGUE = '2'
     DEF_CROP           = 'auto'
     DEF_OUT_DIR        = ''
     DEF_OUT_NAME       = '{name}_AV1_{res}_{grain}'
@@ -2341,6 +2634,8 @@ $ProfileDefaults = [ordered]@{
     knlm_protect      = '1'
     knlm_remove       = '80'
     knlm_skin         = '1'
+    knlm_lowlight     = '1'
+    grain_shape       = 'auto'
     knlm_d            = '1'
     knlm_a            = '2'
     knlm_scale        = '1.0'
@@ -2366,6 +2661,9 @@ $ProfileDefaults = [ordered]@{
     audio_channels    = ''
     audio_kbps        = ''
     audio_norm        = ''
+    audio_loudness    = ''
+    audio_dialogue    = ''
+    audio_second      = ''
     out_dir           = ''
     out_name          = ''
     out_exists        = ''
@@ -2391,6 +2689,9 @@ function Get-Config([string]$dir) {
     foreach ($k in $ConfigDefaults.Keys) { $c[$k] = $ConfigDefaults[$k] }
     $f = Read-KeyValueFile (Join-Path $dir 'av1_config.ini')
     foreach ($k in $f.Keys) { $c[$k] = $f[$k] }
+    # 1.1.1-rc7: the loudness default moved from -16 to -18 LUFS. A config saved before that still holds
+    # the old default [nobody picked it], so it moves too; a -16 picked after rc7 is kept.
+    if (-not $f.Contains('LOUD_DEFAULT_V') -and [string]$c['DEF_AUDIO_LOUDNESS'] -eq '-16') { $c['DEF_AUDIO_LOUDNESS'] = '-18' }
     return $c
 }
 
@@ -2560,6 +2861,7 @@ FPS_NUM = {{FPSN}}
 FPS_DEN = {{FPSD}}
 CROP = {{CROP}}          # (width, height, x, y) or None
 SCALE_W = {{SCALEW}}     # 0 keeps the size
+TONEMAP = {{TONEMAP}}    # None, or (source transfer, peak) for HDR to SDR [Hable, as ffmpeg's tonemap filter]
 DEVICE_ID = {{DEVICE}}
 KNL_D = {{KNLD}}         # temporal radius [frames before and after]
 KNL_A = {{KNLA}}         # search radius
@@ -2586,6 +2888,20 @@ clip = load(SRC)
 if CROP:
     w, h, x, y = CROP
     clip = core.std.Crop(clip, left=x, right=clip.width - x - w, top=y, bottom=clip.height - y - h)
+if TONEMAP:
+    # rc9: the HDR to SDR workflow. Linear light at 100 nits = 1.0 in BT.709 primaries, then ffmpeg's Hable
+    # curve on the brightest of R, G and B [desat 0], one factor for all three, then BT.709 limited range.
+    trc, peak = TONEMAP
+    lin = core.resize.Bilinear(clip, format=vs.RGBS, matrix_in_s='2020ncl', range_in_s='limited', transfer_in_s=trc,
+                               primaries_in_s='2020', transfer_s='linear', primaries_s='709', nominal_luminance=100)
+    rgb = [core.std.ShufflePlanes(lin, i, vs.GRAY) for i in range(3)]
+    hable = 'x 0.15 * 0.05 + x * 0.004 + x 0.15 * 0.5 + x * 0.06 + / 0.0666666667 -'
+    hpeak = (peak * (peak * 0.15 + 0.05) + 0.004) / (peak * (peak * 0.15 + 0.5) + 0.06) - 0.0666666667
+    sig = core.std.Expr(rgb, 'x y max z max 0.000001 max')
+    k = core.std.Expr(sig, hable + ' {:.9f} / x /'.format(hpeak))
+    rgb = core.std.ShufflePlanes([core.std.Expr([c, k], 'x y *') for c in rgb], [0, 0, 0], vs.RGB)
+    clip = core.resize.Bilinear(rgb, format=vs.YUV420P16, matrix_s='709', range_s='limited', transfer_in_s='linear',
+                                transfer_s='709', primaries_in_s='709', primaries_s='709')
 if SCALE_W and SCALE_W != clip.width:
     nh = int(round(clip.height * SCALE_W / clip.width / 2.0)) * 2
     clip = core.resize.Lanczos(clip, width=SCALE_W, height=nh)
@@ -2602,6 +2918,8 @@ STATIC_LEVEL = {{LEVEL}}
 PLAN = {{PLAN}}          # plan.csv for per-scene levels, or None
 PROTECT = {{PROTECT}}    # 1.1: share of the source kept on edges and texture [0 = off]
 SKIN = {{SKIN}}          # 1.1: share of the source kept on skin [0 = off]
+LIGHT = {{LIGHT}}        # rc8: protected areas get this share of the denoise strength, not the untouched source
+LOWLIGHT = {{LOWLIGHT}}  # 1.1.1: share of the source kept in dim areas, luma and colour [0 = off]
 
 
 def detail_mask(dn):
@@ -2624,30 +2942,55 @@ def skin_mask(src):
     if s.width != src.width or s.height != src.height:
         s = core.resize.Bilinear(s, width=src.width, height=src.height)
     yl = core.std.ShufflePlanes(src, 0, vs.GRAY)
-    s = core.std.Expr([s, yl], 'y 10280 >= y 60395 <= and x 0 ?')
+    # 1.1.1: dim faces count too [the floor was 10280, about 12% above black; now 5600, about 3%]
+    s = core.std.Expr([s, yl], 'y 5600 >= y 60395 <= and x 0 ?')
     return core.std.BoxBlur(s, hradius=3, vradius=3)
 
 
-def protect(src, dn):
-    if PROTECT <= 0 and SKIN <= 0:
+def dim_mask(src):
+    # 1.1.1 low-light protection: dim areas [about 2% to 32% above black, full from about 9% to 19%] keep up
+    # to LOWLIGHT of the source. It goes by brightness only, so faces and colours under red, blue or green
+    # light are covered too, where the skin mask cannot see them. Nothing is brightened.
+    y = core.std.ShufflePlanes(src, 0, vs.GRAY)
+    y = core.std.BoxBlur(y, hradius=2, vradius=2)
+    d = core.std.Expr(y, 'x 5200 - 3800 / 22000 x - 7000 / min 0 max 1 min %d *' % int(65535 * LOWLIGHT))
+    return core.std.BoxBlur(d, hradius=3, vradius=3)
+
+
+_WARNED = set()
+
+
+def warn(what, ex):
+    # rc3: a protection that cannot be built is reported [vs_error.txt and the log], not skipped quietly
+    if what in _WARNED:
+        return
+    _WARNED.add(what)
+    import re
+    import sys
+    msg = re.sub(r'[^A-Za-z0-9 .,:_=-]', ' ', str(ex))[:160]
+    sys.stderr.write('RazAV1 warning: %s is off [%s]\n' % (what, msg))
+
+
+def protect(src, dn, dm=None, sk=None):
+    if PROTECT <= 0 and sk is None and dm is None:
         return dn
     m = None
     if PROTECT > 0:
         try:
             m = detail_mask(dn)
-        except Exception:
+        except Exception as ex:
+            warn('detail protection', ex)
             m = None
-    if SKIN > 0:
-        try:
-            sk = skin_mask(src)
-            m = sk if m is None else core.std.Expr([m, sk], 'x y max')
-        except Exception:
-            pass
+    if sk is not None:
+        m = sk if m is None else core.std.Expr([m, sk], 'x y max')
+    if dm is not None:
+        m = dm if m is None else core.std.Expr([m, dm], 'x y max')
     if m is None:
         return dn
     try:
         return core.std.MaskedMerge(dn, src, m, planes=[0])
-    except Exception:
+    except Exception as ex:
+        warn('all protection', ex)
         return dn
 
 
@@ -2656,10 +2999,50 @@ def knl(c, level):
     h = H[level]
     if h <= 0:
         return c
+    dm = None
+    if LOWLIGHT > 0:
+        try:
+            dm = dim_mask(c)
+        except Exception as ex:
+            warn('low-light protection', ex)
+            dm = None
+    sk = None
+    if SKIN > 0:
+        try:
+            sk = skin_mask(c)
+        except Exception as ex:
+            warn('skin protection', ex)
+            sk = None
     d = core.knlm.KNLMeansCL(c, d=KNL_D, a=KNL_A, s=4, h=h, channels='Y', device_type='gpu', device_id=DEVICE_ID)
-    d = protect(c, d)
+    # rc8: what the protections bring back is a lighter denoise of the source, not the source itself, so
+    # edges, skin and dim areas keep their detail without keeping all of their grain
+    lt = c
+    if LIGHT > 0 and (PROTECT > 0 or sk is not None or dm is not None):
+        try:
+            lt = core.knlm.KNLMeansCL(c, d=KNL_D, a=KNL_A, s=4, h=h * LIGHT, channels='Y', device_type='gpu', device_id=DEVICE_ID)
+        except Exception as ex:
+            warn('lighter denoise in protected areas', ex)
+            lt = c
+    d = protect(lt, d, dm, sk)
     if CHROMA_H > 0:
-        d = core.knlm.KNLMeansCL(d, d=KNL_D, a=KNL_A, s=4, h=h * CHROMA_H, channels='UV', device_type='gpu', device_id=DEVICE_ID)
+        dc = core.knlm.KNLMeansCL(d, d=KNL_D, a=KNL_A, s=4, h=h * CHROMA_H, channels='UV', device_type='gpu', device_id=DEVICE_ID)
+        if dm is not None:
+            # 1.1.1: in dim areas the colour is the scene [coloured light], so the strong chroma pass is
+            # softened there the same way [d still holds the source's colour planes]
+            try:
+                dc = core.std.MaskedMerge(dc, d, dm, planes=[1, 2], first_plane=True)
+            except Exception as ex:
+                warn('low-light colour protection', ex)
+        if sk is not None:
+            # 1.1.1-rc7: skin keeps part of its own colour too. The chroma pass evened out the small
+            # redness changes across faces [about 15% less colour spread], which read as lighter, more
+            # even skin. On skin half again as much of the source colour is kept as of its brightness.
+            try:
+                skc = core.std.Expr(sk, 'x 1.5 * 58982 min')
+                dc = core.std.MaskedMerge(dc, d, skc, planes=[1, 2], first_plane=True)
+            except Exception as ex:
+                warn('skin colour protection', ex)
+        d = dc
     return d
 
 
@@ -2745,6 +3128,209 @@ out = core.resize.Point(out, format=vs.GRAY10, dither_type='error_diffusion')
 out.set_output()
 '@
 
+# 1.1.1-rc3 grain shape: measured on the untouched source, before any denoise. Grain changes from frame to
+# frame while a still picture does not, so the difference of two neighbouring frames in still, flat,
+# mid-bright areas is grain alone, its clumps included [a denoised copy keeps the clumps and hid them from
+# the rc2 measurement]. Slow light changes are taken out by removing the local average. 32768 = no grain,
+# 0 = not measured there.
+$ShapeTemplate = $VpyHead + @'
+
+POINTS = [{{POINTS}}]
+LEN = {{LEN}}
+
+ys = core.std.ShufflePlanes(clip, 0, vs.GRAY)
+pa = []
+pb = []
+for p in POINTS:
+    if p >= 0 and p + LEN <= n:
+        c = ys[p:p + LEN]
+        pa.append(c[1::2])
+        pb.append(c[0:LEN - 1:2])
+a = pa[0] if len(pa) == 1 else core.std.Splice(pa)
+b = pb[0] if len(pb) == 1 else core.std.Splice(pb)
+d = core.std.Expr([a, b], 'x y - 32768 +')
+hp = core.std.Expr([d, core.std.BoxBlur(d, hradius=10, vradius=10)], 'x y - 32768 +')
+ba = core.std.BoxBlur(a, hradius=2, vradius=2)
+mo = core.std.Expr([core.std.BoxBlur(a, hradius=4, vradius=4), core.std.BoxBlur(b, hradius=4, vradius=4)], 'x y - abs')
+mo = core.std.BoxBlur(mo, hradius=6, vradius=6)
+e = core.std.Maximum(core.std.Sobel(ba))
+out = core.std.Expr([hp, ba, mo, e], 'a 2500 > z 400 > or y 6500 < or y 56000 > or 0 x 1 max 65535 min ?')
+out.set_output()
+'@
+
+# The products are measured up to 3 rows above and 6 columns either side; the AV1 grain filter looks
+# 3 pixels back [24 coefficients]
+$ShapeLY = 3
+$ShapeLX = 6
+$ShapeLag = 3
+$GrainShapes = @('auto', 'fine', 'medium', 'coarse')
+
+# Products of a grain made by blurring white noise [sigma in pixels]: the Medium and Coarse presets
+function Get-PresetShapeStats([double]$sigma) {
+    $nw = 2 * $ShapeLX + 1
+    $r = New-Object double[] (($ShapeLY + 1) * $nw + 1)
+    for ($dy = 0; $dy -le $ShapeLY; $dy++) {
+        for ($dx = -$ShapeLX; $dx -le $ShapeLX; $dx++) {
+            $r[$dy * $nw + $dx + $ShapeLX] = [math]::Exp( - (($dy * $dy) + ($dx * $dx)) / (4.0 * $sigma * $sigma))
+        }
+    }
+    $r[$r.Length - 1] = 1
+    return , $r
+}
+
+# How strongly a pixel's grain follows its right-hand neighbour [0 = single-pixel grain, near 1 = big clumps]
+function Get-ShapeCorr([double[]]$r) {
+    if ($null -eq $r -or $r.Count -lt (2 * $ShapeLX + 2) -or $r[$ShapeLX] -le 0) { return 0.0 }
+    return [math]::Max(0.0, $r[$ShapeLX + 1] / $r[$ShapeLX])
+}
+
+# AV1 AR coefficients [integers, shift 7] and grain scale shift that make grain with these products.
+# The filter is tamed until it raises the grain at most 3x; $null when no tame filter is found.
+function Get-ShapeFromStats([double[]]$r) {
+    Add-CachedType 'GrainNoise' $noiseSource
+    $a = [GrainNoise]::SolveAr($r, $ShapeLY, $ShapeLX, $ShapeLag, 0.05)
+    if ($a.Count -eq 0) { return $null }
+    $q = New-Object int[] $a.Count
+    $gain = 1e9
+    for ($t = 0; $t -lt 12; $t++) {
+        for ($i = 0; $i -lt $a.Count; $i++) { $q[$i] = [int][math]::Max(-128, [math]::Min(127, [math]::Round($a[$i] * 128.0))) }
+        $qd = New-Object double[] $q.Count
+        for ($i = 0; $i -lt $q.Count; $i++) { $qd[$i] = $q[$i] / 128.0 }
+        $gain = [GrainNoise]::Gain($qd, $ShapeLag)
+        if ($gain -le 3.0) { break }
+        for ($i = 0; $i -lt $a.Count; $i++) { $a[$i] = $a[$i] * 0.85 }
+    }
+    if ($gain -gt 3.0) { return $null }
+    # the decoder keeps its grain in a fixed range; a smaller start leaves room for the bigger clumps
+    $gss = 0
+    if ($gain -gt 1.4) { $gss = 1 }
+    if ($gain -gt 2.8) { $gss = 2 }
+    return (New-Object PSObject -Property @{ Ar = $q; Gss = $gss; Gain = $gain })
+}
+
+# The grain shape for the setting. auto = measured from the film [fine when the film has almost no grain or
+# its grain is fine already]; fine = single-pixel grain [1.1 and older]; medium and coarse = set clump sizes.
+# $stats = the film's measured products [empty when not measured]. Returns @{ Shape = $null or the shape;
+# Text = for the log }
+function Resolve-GrainShape([string]$mode, [double[]]$stats, [bool]$clean) {
+    $m = ([string]$mode).Trim().ToLowerInvariant()
+    if ($GrainShapes -notcontains $m) { $m = 'auto' }
+    $r = $null
+    $what = ''
+    if ($m -eq 'medium') { $r = Get-PresetShapeStats 0.55; $what = 'medium clumps [set]' }
+    elseif ($m -eq 'coarse') { $r = Get-PresetShapeStats 0.85; $what = 'coarse clumps [set]' }
+    elseif ($m -eq 'auto') {
+        $c = Get-ShapeCorr $stats
+        if ($null -eq $stats -or $stats.Count -eq 0) { return @{ Shape = $null; Text = 'grain shape fine [not measured]' } }
+        if ($clean) { return @{ Shape = $null; Text = 'grain shape fine [almost no grain to measure]' } }
+        if ($c -lt 0.12) { return @{ Shape = $null; Text = ('grain shape fine, measured [neighbour correlation {0}]' -f $c.ToString('0.00', $inv)) } }
+        $r = $stats
+        $kind = 'slightly soft grain'
+        if ($c -ge 0.3) { $kind = 'medium clumps' }
+        if ($c -ge 0.6) { $kind = 'coarse clumps' }
+        $what = ('measured from the film [neighbour correlation {0}, {1}]' -f $c.ToString('0.00', $inv), $kind)
+    }
+    else { return @{ Shape = $null; Text = 'grain shape fine [set]' } }
+    $sh = Get-ShapeFromStats $r
+    if ($null -eq $sh) { return @{ Shape = $null; Text = 'grain shape fine [the clump filter could not be made stable]' } }
+    return @{ Shape = $sh; Text = ('grain shape ' + $what + ', grain filter x' + $sh.Gain.ToString('0.0', $inv)) }
+}
+
+# The grain table lines with the shape put in [AR lag 3, shift 7]; unchanged for fine grain
+# rc8: the low-light protection keeps part of the grain in dim tones [a lighter denoise there]. The grain
+# put back assumed all of the planned share was removed, so dark scenes ended up grainier than the film.
+# The luma scaling points are lowered in those tones by what the protection keeps. Its mask goes by
+# brightness only: about 2% to 32% above black, full from about 9% to 19% [8-bit codes 20 to 86].
+function Get-DimCorrection {
+    $ll = To-Num $LowLight
+    if ($ll -le 0) { return $null }
+    $m = Read-NoiseModel $Model
+    if ($null -eq $m) { return $null }
+    $r = Get-ResidualShare $m $m.XK
+    $rl = Get-ResidualShare $m ($m.XK * $LightShare)
+    $base = 1.0 - $r * $r
+    if ($base -le 0.02) { return $null }
+    $kept = (1.0 - $ll) * $r + $ll * $rl
+    $minF = [math]::Sqrt([math]::Max(0.0, 1.0 - $kept * $kept) / $base)
+    if ($minF -gt 0.99) { return $null }
+    return (New-Object PSObject -Property @{ R = $r; RL = $rl; LL = $ll; Base = $base; MinF = [math]::Min(1.0, $minF); KeptE = ($kept * $kept) })
+}
+
+function Get-DimFactor($dim, [double]$x) {
+    $w = [math]::Min(($x - 20.2) / 14.8, (85.6 - $x) / 27.2)
+    $w = $dim.LL * [math]::Max(0.0, [math]::Min(1.0, $w))
+    if ($w -le 0) { return 1.0 }
+    $kept = (1.0 - $w) * $dim.R + $w * $dim.RL
+    return [math]::Min(1.0, [math]::Sqrt([math]::Max(0.0, 1.0 - $kept * $kept) / $dim.Base))
+}
+
+function Set-DimLines([string[]]$lines, $dim) {
+    if ($null -eq $dim) { return , $lines }
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($l in $lines) {
+        $t = $l.Trim()
+        if ($t -match '^sY') {
+            $f = $t.Split([char[]]@(' ', "`t"), [StringSplitOptions]::RemoveEmptyEntries)
+            for ($i = 3; $i -lt $f.Count; $i += 2) {
+                $v = [int]$f[$i]
+                $fx = Get-DimFactor $dim ([double][int]$f[$i - 1])
+                if ($v -gt 0 -and $fx -lt 0.999) { $f[$i] = [string][math]::Max(1, [int][math]::Floor($v * $fx + 0.5)) }
+            }
+            $out.Add("`t" + ($f -join ' '))
+        }
+        else { $out.Add($l) }
+    }
+    return , $out.ToArray()
+}
+
+function Set-ShapeLines([string[]]$lines, $shape) {
+    if ($null -eq $shape -or $null -eq $shape.Ar) { return , $lines }
+    $n = $shape.Ar.Count
+    # grain strength after the filter: Gain, divided by 2 per grain scale shift step
+    $amt = 1.0
+    $g = [double]$shape.Gain
+    if ($g -gt 0) { $amt = [math]::Pow(2.0, [int]$shape.Gss) / $g }
+    if ($amt -gt 1.0) { $amt = 1.0 }
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($l in $lines) {
+        $t = $l.Trim()
+        if ($t -match '^p\s') {
+            $f = $t.Split([char[]]@(' ', "`t"), [StringSplitOptions]::RemoveEmptyEntries)
+            if ($f.Count -ge 4) { $f[1] = [string]$ShapeLag; $f[2] = '7'; $f[3] = [string]$shape.Gss }
+            $out.Add("`t" + ($f -join ' '))
+        }
+        elseif ($t -match '^sY' -and $amt -lt 0.995) {
+            # rc4: the clump filter raises the grain [Gain]; the scaling points are lowered by the same amount,
+            # so clumped grain comes out as strong as the film's, not stronger
+            $f = $t.Split([char[]]@(' ', "`t"), [StringSplitOptions]::RemoveEmptyEntries)
+            for ($i = 3; $i -lt $f.Count; $i += 2) {
+                $v = [int]$f[$i]
+                if ($v -gt 0) { $f[$i] = [string][math]::Max(1, [int][math]::Floor($v * $amt + 0.5)) }
+            }
+            $out.Add("`t" + ($f -join ' '))
+        }
+        elseif ($t -match '^cY') { $out.Add("`tcY " + (@($shape.Ar | ForEach-Object { [string]$_ }) -join ' ')) }
+        elseif ($t -match '^cCb') { $out.Add("`tcCb" + (' 0' * ($n + 1))) }
+        elseif ($t -match '^cCr') { $out.Add("`tcCr" + (' 0' * ($n + 1))) }
+        else { $out.Add($l) }
+    }
+    return , $out.ToArray()
+}
+
+# The shape saved in the calibration file [ar = 24 integers, gss], or $null
+function Read-ShapeFile([string]$path) {
+    if ($path -eq '' -or -not (Test-Path -LiteralPath $path)) { return $null }
+    try {
+        $kv = Read-KeyValueFile $path
+        $txt = ([string]$kv['ar']).Trim()
+        if ($txt -eq '') { return $null }
+        $q = @($txt.Split(' ', [StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { [int]$_ })
+        if ($q.Count -ne (2 * $ShapeLag * ($ShapeLag + 1))) { return $null }
+        return (New-Object PSObject -Property @{ Ar = [int[]]$q; Gss = [int](To-Num $kv['gss']); Gain = $(if ((To-Num $kv['gain']) -gt 0) { To-Num $kv['gain'] } else { 1.0 }) })
+    }
+    catch { return $null }
+}
+
 function Get-CropPy([string]$box) {
     if ($box -match '^(\d+):(\d+):(\d+):(\d+)$') {
         $cw = [int]$Matches[1]; $ch = [int]$Matches[2]; $cx = [int]$Matches[3]; $cy = [int]$Matches[4]
@@ -2755,12 +3341,50 @@ function Get-CropPy([string]$box) {
     return 'None'
 }
 
+# rc9: the tonemap of workflow 4 for the VapourSynth head. The peak follows ffmpeg's tonemap filter: MaxCLL,
+# else the mastering display's maximum, else 10000 nits for PQ and 1000 for HLG [100 nits = 1.0].
+function Get-TonemapPy {
+    if ($Tonemap -ne 1) { return 'None' }
+    if ($HdrKind -ne '') { $i = New-Object PSObject -Property @{ Kind = $HdrKind; Cll = $Cll; Mdcv = $Mdcv } }
+    else { $i = Get-SourceInfo $Source }
+    $trc = 'st2084'
+    $peak = 100.0
+    if ([string]$i.Kind -eq 'HLG') { $trc = 'std-b67'; $peak = 10.0 }
+    $maxCll = 0.0
+    if ([string]$i.Cll -match '^(\d+)') { $maxCll = [double]$Matches[1] }
+    $mdl = 0.0
+    if ([string]$i.Mdcv -match 'L\(([0-9.]+),') { $mdl = To-Num $Matches[1] }
+    if ($maxCll -gt 0) { $peak = $maxCll / 100.0 } elseif ($mdl -gt 0) { $peak = $mdl / 100.0 }
+    $peak = [math]::Max(1.0, $peak)
+    return ("('{0}', {1})" -f $trc, $peak.ToString('0.###', $inv))
+}
+
 function Fill-VpyHead([string]$t) {
     $fr = Get-FpsPair $Fps
     $t = $t.Replace('{{SRC}}', (PyStr $Source)).Replace('{{FPSN}}', ([long]$fr[0]).ToString($inv)).Replace('{{FPSD}}', ([long]$fr[1]).ToString($inv))
     $t = $t.Replace('{{CROP}}', (Get-CropPy $CropBox)).Replace('{{SCALEW}}', $ScaleW.ToString($inv)).Replace('{{DEVICE}}', $DeviceId.ToString($inv))
+    $t = $t.Replace('{{TONEMAP}}', (Get-TonemapPy))
     $t = $t.Replace('{{KNLD}}', ([math]::Min(3, [math]::Max(0, $KnlD))).ToString($inv)).Replace('{{KNLA}}', ([math]::Min(4, [math]::Max(1, $KnlA))).ToString($inv))
     return $t
+}
+
+# 1.1.1 index: opens the source once through VapourSynth in the background, so L-SMASH Works writes its
+# index [.lwi next to the film] while the crop scan and the plan run. index.done in -WorkDir says it is
+# finished [its exit code inside]; the engine waits for it before its first VapourSynth script.
+function Invoke-Index {
+    if ($WorkDir -eq '') { throw '-WorkDir is required.' }
+    New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+    $flag = Join-Path $WorkDir 'index.done'
+    $code = 1
+    try {
+        $vpy = Join-Path $WorkDir 'index.vpy'
+        $t = Fill-VpyHead ($VpyHead + "`nclip.set_output()`n")
+        [System.IO.File]::WriteAllText($vpy, $t, (New-Object System.Text.UTF8Encoding($false)))
+        $vs = Resolve-Vspipe $Vspipe
+        if ($vs -ne '') { $code = (Invoke-Native $vs @('--info', $vpy)).Code }
+    }
+    catch { $code = 1 }
+    [System.IO.File]::WriteAllText($flag, [string]$code)
 }
 
 function Invoke-Vpy {
@@ -2782,6 +3406,8 @@ function Invoke-Vpy {
     $t = $t.Replace('{{LEVEL}}', $lvl.ToString($inv)).Replace('{{PLAN}}', $plan)
     $t = $t.Replace('{{PROTECT}}', ([math]::Min(0.9, [math]::Max(0.0, (To-Num $Protect)))).ToString('0.##', $inv))
     $t = $t.Replace('{{SKIN}}', ([math]::Min(0.9, [math]::Max(0.0, (To-Num $Skin)))).ToString('0.##', $inv))
+    $t = $t.Replace('{{LIGHT}}', $LightShare.ToString('0.##', $inv))
+    $t = $t.Replace('{{LOWLIGHT}}', ([math]::Min(0.9, [math]::Max(0.0, (To-Num $LowLight)))).ToString('0.##', $inv))
     [System.IO.File]::WriteAllText($OutFile, $t, (New-Object System.Text.UTF8Encoding($false)))
     Write-Output 'OK'
 }
@@ -2800,23 +3426,6 @@ function Get-MeanValid([double[]]$v, [int]$from, [int]$count) {
     return $sum / $k
 }
 
-# Mean noise of the measured frames: frames $skip to $end-1 of every chunk [the same frames KNLMeansCL is measured on]
-function Get-ChunkMean([double[]]$v, [int]$chunks, [int]$len, [int]$skip, [int]$end) {
-    if ($v.Count -ne ($chunks * $len)) { return (Get-MeanValid $v 0 $v.Count) }
-    $sum = 0.0
-    $k = 0
-    for ($c = 0; $c -lt $chunks; $c++) {
-        for ($i = $skip; $i -lt $end; $i++) {
-            $x = $v[$c * $len + $i]
-            if ($x -gt 0) { $sum += $x; $k++ }
-        }
-    }
-    if ($k -eq 0) { return -1.0 }
-    return $sum / $k
-}
-
-# Strength on the ladder that leaves $target noise. $curve[0] is the source [strength 0].
-# Returns @(h, capped)
 function Solve-Strength([double[]]$grid, [double[]]$curve, [double]$target) {
     $m = $grid.Count - 1
     if ($target -ge $curve[0]) { return @(0.05, $false) }
@@ -2866,18 +3475,36 @@ function Get-CalPoints([double]$dur, [double]$fpsV, [int]$count, [string]$cutsPa
 # 1.1: how much grain the ISO 400 table puts back at this output size, in the same 10-bit measure as the
 # analysis. A short ramp [dark to bright] is encoded with the table and decoded with and without the grain.
 # Cached per size and transfer in tables\photon\grain_ref.txt. Returns 0 when it cannot be measured.
-function Get-GrainRef {
+# 1.1.1: with a grain shape the table is measured with that shape [clumped grain comes out stronger], and
+# the cache key carries the shape.
+function Get-GrainRef($shape = $null) {
     if ($SvtExe -eq '' -or -not (Test-Path -LiteralPath $SvtExe)) { return 0.0 }
     $tf = [math]::Max(0, [math]::Min(2, $Hdr))
     $pdir = Join-Path $TableDir 'photon'
     $refFile = Join-Path $pdir 'grain_ref.txt'
     $rk = ('{0}x{1}-tf{2}' -f $OutW, $OutH, $tf)
+    if ($null -ne $shape -and $null -ne $shape.Ar) { $rk += ('-ar{0}g{1}' -f (@($shape.Ar | ForEach-Object { [string]$_ }) -join '.'), $shape.Gss) }
     $kv = Read-KeyValueFile $refFile
     if ($kv.Contains($rk) -and (To-Num $kv[$rk]) -gt 0) { return (To-Num $kv[$rk]) }
-    $tmp = Join-Path $env:TEMP ('razav1_grainref_' + $PID)
+    # 1.1.1-rc6: SVT-AV1 reads its command line in the old Windows code page, so every path it gets
+    # must be plain ASCII [a user name like Stefan with a comma-below s would break TEMP].
+    $troot = $env:TEMP
+    if ($troot -match '[\u0080-\uffff]') { $troot = Join-Path $env:PUBLIC 'RazAV1_work' }
+    $tmp = Join-Path $troot ('razav1_grainref_' + $PID)
     try {
         New-Item -ItemType Directory -Force -Path $tmp | Out-Null
         $tbl = (Resolve-Table 400).Path
+        if ($tbl -match '[\u0080-\uffff]') {
+            $tcopy = Join-Path $tmp 'ref.tbl'
+            Copy-Item -LiteralPath $tbl -Destination $tcopy -Force
+            $tbl = $tcopy
+        }
+        if ($null -ne $shape -and $null -ne $shape.Ar) {
+            $shaped = Join-Path $tmp 'shaped.tbl'
+            $tl = @('filmgrn1', 'E 0 9223372036854775807 1 7391 1') + @(Set-ShapeLines (Get-TableParams $tbl) $shape)
+            [System.IO.File]::WriteAllText($shaped, (($tl -join "`n") + "`n"))
+            $tbl = $shaped
+        }
         $ff = (Get-Command ffmpeg -ErrorAction Stop).Source
         $ivf = Join-Path $tmp 'ref.ivf'
         $gen = ('"{0}" -hide_banner -nostdin -v error -f lavfi -i "nullsrc=s={1}x{2}:r=24,format=yuv420p10le,geq=lum=96+X*800/W:cb=512:cr=512" -frames:v 48 -pix_fmt yuv420p10le -strict -1 -f yuv4mpegpipe -' -f $ff, $OutW, $OutH)
@@ -2913,20 +3540,26 @@ function Invoke-Calibrate {
     if ($Duration -lt 120) { throw 'The film is too short to measure.' }
     if ($WorkDir -eq '') { throw '-WorkDir is required.' }
     New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
-    if (-not ('GrainNoise' -as [type])) { Add-Type -TypeDefinition $noiseSource -Language CSharp }
+    Add-CachedType 'GrainNoise' $noiseSource
     $cache = Join-Path $WorkDir 'knlm_calibration.txt'
-    $key = ('cal4|d={0}|a={1}|crop={2}|scalew={3}|pre={4}|size={5}|share={6}' -f $KnlD, $KnlA, $CropBox, $ScaleW, $PreFilter, (Get-Item -LiteralPath $Source).Length, $RemoveShare)
-    $c400 = Get-GrainRef
-    $cText = 'grain tables not measured, a standard value is used'
-    if ($c400 -gt 0) { $cText = ('the ISO 400 table puts back {0}' -f $c400.ToString('0.00', $inv)) }
+    # cal5 [1.1.1]: the measurement also holds the grain's shape; cal6 [rc3]: the shape is measured on the source
+    $key = ('cal7|d={0}|a={1}|crop={2}|scalew={3}|pre={4}|size={5}|share={6}' -f $KnlD, $KnlA, $CropBox, $ScaleW, $PreFilter, (Get-Item -LiteralPath $Source).Length, $RemoveShare)
     if (Test-Path -LiteralPath $cache) {
         $kv = Read-KeyValueFile $cache
         if ([string]$kv['key'] -eq $key -and (To-Num $kv['k']) -gt 0) {
-            if ($c400 -gt 0 -and [math]::Abs((To-Num $kv['c400']) - $c400) -gt 0.0001) {
-                $kv['c400'] = $c400.ToString('0.0000', $inv)
-                [System.IO.File]::WriteAllLines($cache, [string[]]@($kv.Keys | ForEach-Object { $_ + '=' + $kv[$_] }))
-            }
-            Write-Output ('OK|reused the grain measurement of this film: {0}' -f $kv['info'])
+            # the shape setting can change without measuring again: the shape and the table measurement follow it
+            $st = [double[]]@(([string]$kv['shapestats']).Split(',', [StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { To-Num $_ })
+            $rs = Resolve-GrainShape $GrainShape $st ([string]$kv['clean'] -eq '1')
+            $c400 = Get-GrainRef $rs.Shape
+            if ($c400 -le 0) { $c400 = 2.0 }
+            $kv['c400'] = $c400.ToString('0.0000', $inv)
+            $kv['ar'] = ''; $kv['gss'] = '0'
+            if ($null -ne $rs.Shape) { $kv['ar'] = (@($rs.Shape.Ar | ForEach-Object { [string]$_ }) -join ' '); $kv['gss'] = [string]$rs.Shape.Gss }
+            $kv['shape'] = $rs.Text
+            $kv['gain'] = '1'
+            if ($null -ne $rs.Shape) { $kv['gain'] = $rs.Shape.Gain.ToString('0.####', $inv) }
+            [System.IO.File]::WriteAllLines($cache, [string[]]@($kv.Keys | ForEach-Object { $_ + '=' + $kv[$_] }))
+            Write-Output ('OK|reused the grain measurement of this film: {0}; {1}' -f $kv['info'], $rs.Text)
             return
         }
     }
@@ -2982,15 +3615,41 @@ function Invoke-Calibrate {
         $prevR = $r
         $pairs.Add((($CalGrid[$gi] / $g).ToString('0.####', $inv) + ':' + $r.ToString('0.####', $inv)))
     }
+    # 3. 1.1.1 grain shape: the grain alone [frame differences of the untouched source, still flat areas];
+    #    how it follows its neighbours becomes the AV1 grain filter, so the grain put back clumps like the film's
+    $stats = New-Object double[] 0
+    if (-not $clean) {
+        try {
+            $sv = Join-Path $WorkDir 'grainshape.vpy'
+            $t2 = Fill-VpyHead $ShapeTemplate
+            $t2 = $t2.Replace('{{POINTS}}', (($pts | ForEach-Object { $_.ToString($inv) }) -join ', ')).Replace('{{LEN}}', [string]$CalLen)
+            [System.IO.File]::WriteAllText($sv, $t2, (New-Object System.Text.UTF8Encoding($false)))
+            $stats = [GrainNoise]::ShapeStats($exe, ('-c y4m "' + $sv + '" -'), $ShapeLY, $ShapeLX)
+            if ($stats.Count -eq 0) { Say ('  [NOTE] The grain shape could not be measured, so the grain stays fine. ' + (Clean-Text ([GrainNoise]::LastMessage))) }
+        }
+        catch { $stats = New-Object double[] 0 }
+    }
+    $rs = Resolve-GrainShape $GrainShape $stats $clean
+    $c400 = Get-GrainRef $rs.Shape
+    $cText = 'grain tables not measured, a standard value is used'
+    if ($c400 -gt 0) { $cText = ('the ISO 400 table puts back {0}' -f $c400.ToString('0.00', $inv)) }
     $sw.Stop()
     $info = ('film grain {0} over a picture floor of {1} [10-bit]; {2}% of the grain energy goes at h {3} [{4} per unit of grain]; {5}; {6} chunks in {7} s' -f $grain.ToString('0.00', $inv), $floor.ToString('0.00', $inv), [math]::Round(100 * $RemoveShare), ([double]$sol[0]).ToString('0.00', $inv), $k.ToString('0.000', $inv), $cText, $chunks, [math]::Round($sw.Elapsed.TotalSeconds))
     if ($clean) { $info += ' [almost no grain: most scenes get no denoise]' }
     if ($sol[1]) { $info += ' [needed the strongest setting tried]' }
     $cv = $c400
     if ($cv -le 0) { $cv = 2.0 }
-    $lines = @(('key=' + $key), ('k=' + $k.ToString('0.######', $inv)), ('floor=' + $floor.ToString('0.####', $inv)), ('curve=' + ($pairs -join ';')), ('c400=' + $cv.ToString('0.0000', $inv)), ('info=' + $info))
+    $arText = ''
+    $gssText = '0'
+    if ($null -ne $rs.Shape) { $arText = (@($rs.Shape.Ar | ForEach-Object { [string]$_ }) -join ' '); $gssText = [string]$rs.Shape.Gss }
+    $cleanText = '0'
+    if ($clean) { $cleanText = '1' }
+    $gainText = '1'
+    if ($null -ne $rs.Shape) { $gainText = $rs.Shape.Gain.ToString('0.####', $inv) }
+    $lines = @(('key=' + $key), ('k=' + $k.ToString('0.######', $inv)), ('floor=' + $floor.ToString('0.####', $inv)), ('curve=' + ($pairs -join ';')), ('c400=' + $cv.ToString('0.0000', $inv)), ('info=' + $info),
+        ('clean=' + $cleanText), ('shapestats=' + (@($stats | ForEach-Object { $_.ToString('0.######', $inv) }) -join ',')), ('ar=' + $arText), ('gss=' + $gssText), ('gain=' + $gainText), ('shape=' + $rs.Text))
     [System.IO.File]::WriteAllLines($cache, [string[]]$lines)
-    Write-Output ('OK|{0}' -f $info)
+    Write-Output ('OK|{0}; {1}' -f $info, $rs.Text)
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -3019,7 +3678,7 @@ function Invoke-CmdPipe([string]$line, [string]$cwd = '') {
 function Invoke-Quality {
     if ($ProbeDir -eq '' -or -not (Test-Path -LiteralPath $ProbeDir)) { throw 'Probe folder not found.' }
     $ffmpegPath = (Get-Command ffmpeg -ErrorAction Stop).Source
-    if (-not ('GrainNoise' -as [type])) { Add-Type -TypeDefinition $noiseSource -Language CSharp }
+    Add-CachedType 'GrainNoise' $noiseSource
     $filters = Invoke-Native $ffmpegPath @('-hide_banner', '-filters')
     $kind = 'SSIM'
     if ($filters.Out -match '\slibvmaf\s') { $kind = 'VMAF' }
@@ -3413,25 +4072,6 @@ function Install-SvtBuild {
 
 function Restore-SvtBackup { return (Restore-Backup 'svt') }
 
-# Once a day at most, quietly: is there a newer SVT-AV1 release than the one in use?
-function Check-SvtQuietly {
-    try {
-        $raw = Get-Config $G.Here
-        $last = [string]$raw['SVT_LAST_CHECK']
-        $today = Get-Date -Format 'yyyy-MM-dd'
-        if ($last -eq $today) { return }
-        $raw['SVT_LAST_CHECK'] = $today
-        Save-Config $G.Here $raw
-        $cur = Get-SvtVersion $G.Cfg['SVT_EXE']
-        $rel = Get-LatestSvt
-        if ($cur -ne '' -and (Test-Newer $cur $rel.Version)) {
-            $G.UpdateNote = ('   |   SVT-AV1 ' + $rel.Version + ' is available [you have ' + $cur + '], see Settings')
-            Update-Empty
-        }
-    }
-    catch { }
-}
-
 # ---------------------------------------------------------------------------------------------
 # v6.1: setup and updates. Everything goes into bin, vs [and tables, by hand] next to the program.
 #   ffmpeg      BtbN automatic Windows builds on GitHub [newest release branch, GPL, static]
@@ -3626,13 +4266,13 @@ public class Av1Proc
 '@
 
 function Ensure-Proc {
-    if (-not ('Av1Proc' -as [type])) { Add-Type -TypeDefinition $ProcSource -Language CSharp }
+    Add-CachedType 'Av1Proc' $ProcSource
 }
 
 function Ensure-Bg {
     if (-not ('Av1Bg' -as [type])) {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
-        Add-Type -TypeDefinition $BgSource -Language CSharp -ReferencedAssemblies @('System.IO.Compression', 'System.IO.Compression.FileSystem')
+        Add-CachedType 'Av1Bg' $BgSource @('System.IO.Compression', 'System.IO.Compression.FileSystem')
     }
 }
 
@@ -4157,7 +4797,6 @@ $SetupXaml = @'
       <Button x:Name="btnCloseSet" Content="Close" Margin="0,0,8,8"/>
     </WrapPanel>
     <DockPanel Margin="0,4,0,0">
-      <Button x:Name="btnCancelWait" DockPanel.Dock="Right" Content="Stop waiting" Visibility="Collapsed" Margin="8,0,0,0"/>
       <TextBlock x:Name="txtBusy" Foreground="#5B9BF0" TextWrapping="Wrap" VerticalAlignment="Center"/>
     </DockPanel>
     <TextBlock Style="{StaticResource Head}" Text="LOG"/>
@@ -4203,8 +4842,7 @@ function Show-Setup {
     $w = Load-Xaml $SetupXaml
     $w.Owner = $G.Win
     $G.UW = $w
-    foreach ($n in @('btnFf', 'txtFf', 'btnVsSet', 'txtVsSet', 'btnSvtBuild', 'txtSvtSet', 'btnEssBuild', 'btnEssBin', 'btnBackEss', 'txtEssSet', 'btnHdrBuild', 'btnHdrBin', 'btnBackHdr', 'txtHdrSet', 'txtTools', 'btnTablesOpen', 'btnTablesMake', 'txtTablesSet', 'btnAll', 'btnCheckUpd', 'btnBackFf', 'btnBackSvt', 'btnCloseSet', 'txtBusy', 'tbLog', 'btnCancelWait')) { $G['U_' + $n] = $w.FindName($n) }
-    $G.U_btnCancelWait.Add_Click({ $G.CancelWait = $true })
+    foreach ($n in @('btnFf', 'txtFf', 'btnVsSet', 'txtVsSet', 'btnSvtBuild', 'txtSvtSet', 'btnEssBuild', 'btnEssBin', 'btnBackEss', 'txtEssSet', 'btnHdrBuild', 'btnHdrBin', 'btnBackHdr', 'txtHdrSet', 'txtTools', 'btnTablesOpen', 'btnTablesMake', 'txtTablesSet', 'btnAll', 'btnCheckUpd', 'btnBackFf', 'btnBackSvt', 'btnCloseSet', 'txtBusy', 'tbLog')) { $G['U_' + $n] = $w.FindName($n) }
     Refresh-SetupStatus
     New-Item -ItemType Directory -Force -Path (Join-Path $G.Here 'tables') | Out-Null
 
@@ -4872,8 +5510,12 @@ $GuiXaml = @'
                       <ComboBox x:Name="cbGrainStr" ToolTip="How much of the grain the denoiser removed is put back as film grain synthesis. 100% puts back as much as was removed [measured per scene]. Players that skip film grain show none either way."/>
                     </StackPanel>
                     <StackPanel Width="230" Margin="0,0,12,0">
+                      <TextBlock Style="{StaticResource Head}" Text="GRAIN SHAPE"/>
+                      <ComboBox x:Name="cbGrainShape" ToolTip="How the grain put back clumps together. Like the film: the size of the film's own grain is measured [once per film] and the player draws grain of the same size. Fine is the single-pixel grain of 1.1. It costs no bits: the player draws the grain. Needs a measured plan; press Analyse plan again after changing it."/>
+                    </StackPanel>
+                    <StackPanel Width="230" Margin="0,0,12,0">
                       <TextBlock Style="{StaticResource Head}" Text="DENOISER"/>
-                      <ComboBox x:Name="cbDenoiser" ToolTip="KNLMeansCL runs on the GPU through VapourSynth. Workflow 4 [HDR to SDR tonemap] uses hqdn3d inside ffmpeg."/>
+                      <ComboBox x:Name="cbDenoiser" ToolTip="KNLMeansCL runs on the GPU through VapourSynth, for every workflow except anime."/>
                     </StackPanel>
                   </WrapPanel>
                   <TextBlock x:Name="txtPlan" TextWrapping="Wrap" Foreground="#8A919C" Margin="0,6,0,0"/>
@@ -4888,6 +5530,8 @@ $GuiXaml = @'
                                 ToolTip="Before the plan is made, the film's grain is measured on the GPU [once per film, then cached]. Every scene then gets the strength that removes about 80% of its grain, and the grain put back is what was removed. Off: the film-relative plan of 1.0 [levels around the film's typical grain]."/>
                       <CheckBox x:Name="chkSkin" Content="Protect skin  [gentler on faces]" VerticalAlignment="Center" Margin="0,4,12,4"
                                 ToolTip="Skin-coloured areas [every skin tone] keep part of the source, so faces keep their pores and texture. Only skin is treated differently; the rest of the frame is denoised as usual."/>
+                      <CheckBox x:Name="chkLowLight" Content="Protect low light  [dim rooms, coloured light]" VerticalAlignment="Center" Margin="0,4,12,4"
+                                ToolTip="Dim areas keep part of the source, in brightness and in colour, so faces and colours under red, blue or green light stay closer to the film instead of smooth and blotchy. Nothing is brightened. Costs a little more in dim scenes."/>
                       <CheckBox x:Name="chkProtect" Content="Protect detail  [edges and texture]" VerticalAlignment="Center" Margin="0,4,0,4"
                                 ToolTip="Edges and textured areas [hair, beards, fabric, eyes] keep up to half of the source, so the denoise works mostly on flat areas like skies, walls and skin. Costs a little CPU."/>
                     </WrapPanel>
@@ -4919,6 +5563,17 @@ $GuiXaml = @'
                   <ComboBox x:Name="cbAudio" ToolTip="Picked when the file is added: your language, not commentary, the most channels."/>
                   <WrapPanel Margin="0,2,0,0">
                     <StackPanel Width="230" Margin="0,0,12,0">
+                      <TextBlock Style="{StaticResource Head}" Text="SECOND TRACK"/>
+                      <ComboBox x:Name="cbAud2Mode"
+                                ToolTip="A second language in the same file, for example the original plus a dub. Same as the main track: the same Opus, loudness and dialogue steps, with its own channels. Kept as it is: copied untouched. The main track stays the default."/>
+                    </StackPanel>
+                    <StackPanel Width="472" Margin="0,0,12,0">
+                      <TextBlock Style="{StaticResource Head}" Text="WHICH TRACK"/>
+                      <ComboBox x:Name="cbAudio2" ToolTip="Automatic: the best track in another language than the main one, not commentary."/>
+                    </StackPanel>
+                  </WrapPanel>
+                  <WrapPanel Margin="0,2,0,0">
+                    <StackPanel Width="230" Margin="0,0,12,0">
                       <TextBlock Style="{StaticResource Head}" Text="FORMAT"/>
                       <ComboBox x:Name="cbAudFormat"/>
                     </StackPanel>
@@ -4937,7 +5592,14 @@ $GuiXaml = @'
                       <StackPanel Width="230" Margin="0,0,12,0">
                         <TextBlock Style="{StaticResource Head}" Text="LOUDNESS"/>
                         <CheckBox x:Name="chkAudNorm" Content="Even it out  [EBU R128]" Margin="0,5,0,0"
-                                  ToolTip="Quiet dialogue comes up, loud explosions come down, every film plays at the same level. Off: the level stays exactly as on the disc."/>
+                                  ToolTip="Every film plays at the same level. The whole track is measured first, then raised or lowered by one fixed amount, so quiet and loud scenes keep their distance; only the loudest peaks are held back. Off: the level stays exactly as on the disc."/>
+                        <ComboBox x:Name="cbAudLoud" Margin="0,6,0,0"
+                                  ToolTip="How loud every film plays [LUFS]. -16 is what 1.1.0 and older made. Quieter targets leave more room for explosions, so less of the peaks is held back."/>
+                      </StackPanel>
+                      <StackPanel Width="230" Margin="0,0,12,0">
+                        <TextBlock Style="{StaticResource Head}" Text="DIALOGUE"/>
+                        <ComboBox x:Name="cbAudDialog"
+                                  ToolTip="Films keep the voices in the centre channel. Raising only that channel makes speech clearer without touching music and effects. Stereo mixes made from 5.1 get it too."/>
                       </StackPanel>
                     </WrapPanel>
                   </WrapPanel>
@@ -5307,7 +5969,9 @@ $SettingsXaml = @'
     </StackPanel>
     <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
       <TextBlock Text="" Width="60" Margin="0,0,8,0"/>
-      <CheckBox x:Name="chkDefAudNorm" Content="Even out the loudness  [EBU R128]" VerticalAlignment="Center"/>
+      <CheckBox x:Name="chkDefAudNorm" Content="Even out the loudness  [EBU R128]" VerticalAlignment="Center" Margin="0,0,10,0"/>
+      <ComboBox x:Name="cbDefAudLoud" Width="190" Margin="0,0,10,0"/>
+      <ComboBox x:Name="cbDefAudDialog" Width="200"/>
     </StackPanel>
     <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
       <TextBlock Text="Crop" VerticalAlignment="Center" Foreground="#8A919C" Margin="0,0,8,0" Width="60"/>
@@ -5544,7 +6208,7 @@ function Normalize-GrainStr($v) {
 
 # 1.1: is this item's plan measured from the film's grain?
 function Test-Measured($it) {
-    return ($it.Mode -eq 2 -and $it.Denoiser -eq 'knlm' -and $it.KnlmAuto -eq '1' -and $it.Workflow -ne 4 -and $it.Workflow -ne 5 -and $G.HasVs)
+    return ($it.Mode -eq 2 -and $it.Denoiser -eq 'knlm' -and $it.KnlmAuto -eq '1' -and $it.Workflow -ne 5 -and $G.HasVs)
 }
 
 function Apply-ProfileToItem($it, $p) {
@@ -5572,11 +6236,16 @@ function Apply-ProfileToItem($it, $p) {
     $it.KnlmProtect = ([string]$p['knlm_protect']).Trim()
     $it.KnlmRemove = ([string]$p['knlm_remove']).Trim()
     $it.KnlmSkin = ([string]$p['knlm_skin']).Trim()
+    $it.KnlmLowLight = ([string]$p['knlm_lowlight']).Trim()
+    $it.GrainShape = ([string]$p['grain_shape']).Trim().ToLowerInvariant()
     if ((To-Num $p['luma_bias']) -ne 0 -or [string]$p['enable_qm'] -eq '1') { $it.DarkTune = '1' } else { $it.DarkTune = '0' }
     # file handling: the profile's value, or the app default from Settings when the profile leaves it blank
     $it.AudFormat = Get-AppDefault $p 'audio_format' 'DEF_AUDIO_FORMAT' 'opus'
     $it.AudChannels = Get-AppDefault $p 'audio_channels' 'DEF_AUDIO_CHANNELS' 'auto'
     $it.AudNorm = Get-AppDefault $p 'audio_norm' 'DEF_AUDIO_NORM' '1'
+    $it.AudLoud = Get-AppDefault $p 'audio_loudness' 'DEF_AUDIO_LOUDNESS' '-18'
+    $it.AudDialog = Get-AppDefault $p 'audio_dialogue' 'DEF_AUDIO_DIALOGUE' '2'
+    $it.AudSecond = Get-AppDefault $p 'audio_second' 'DEF_AUDIO_SECOND' 'off'
     $it.AudKbps = ([string]$p['audio_kbps']).Trim()
     $it.OutDir = Get-AppDefault $p 'out_dir' 'DEF_OUT_DIR' ''
     $it.OutName = Get-AppDefault $p 'out_name' 'DEF_OUT_NAME' '{name}_AV1_{res}_{grain}'
@@ -5593,8 +6262,8 @@ function Normalize-Item($it) {
     if ($it.Workflow -eq 5) { $it.Mode = 1 }
     if ($it.Grain -lt 1 -or $it.Grain -gt 4) { $it.Grain = 3 }
     if ($it.Mode -eq 2 -and $it.Grain -eq 1) { $it.Grain = 2 }
-    # 1.1: GPU-only denoising. hqdn3d from older profiles and queues becomes KNLMeansCL; without VapourSynth
-    # the encode stops with a clear reason instead of falling back [workflow 4 keeps hqdn3d inside the engine].
+    # GPU-only denoising. hqdn3d from older profiles and queues becomes KNLMeansCL; without VapourSynth
+    # the encode stops with a clear reason instead of falling back.
     if ($it.Denoiser -ne 'none') { $it.Denoiser = 'knlm' }
     # the adaptive plan changes the denoise strength per scene, so it needs a denoiser
     if ($it.Denoiser -eq 'none') { $it.Mode = 1 }
@@ -5604,6 +6273,10 @@ function Normalize-Item($it) {
     if ($it.AudFormat -ne 'copy') { $it.AudFormat = 'opus' }
     if (@('auto', 'keep', 'stereo') -notcontains [string]$it.AudChannels) { $it.AudChannels = 'auto' }
     if ([string]$it.AudNorm -ne '0') { $it.AudNorm = '1' }
+    if ($AudLouds -notcontains [string]$it.AudLoud) { $it.AudLoud = '-18' }
+    if ($AudDialogs -notcontains [string]$it.AudDialog) { $it.AudDialog = '2' }
+    if ($AudSeconds -notcontains [string]$it.AudSecond) { $it.AudSecond = 'off' }
+    if ([int]$it.AudioIdx2 -lt -2 -or [int]$it.AudioIdx2 -ge @($it.AudioTracks).Count) { $it.AudioIdx2 = -2 }
     if (@('number', 'skip', 'replace') -notcontains [string]$it.OutExists) { $it.OutExists = 'number' }
     if ([string]$it.OutName -eq '' -or -not (Test-OutName $it.OutName)) { $it.OutName = '{name}_AV1_{res}_{grain}' }
     $ak = 0
@@ -5621,8 +6294,10 @@ function Normalize-Item($it) {
     if (@('0', '1', '2', '3') -notcontains [string]$it.KnlmD) { $it.KnlmD = '1' }
     if (@('1', '2', '3', '4') -notcontains [string]$it.KnlmA) { $it.KnlmA = '2' }
     if ([string]$it.KnlmProtect -ne '0') { $it.KnlmProtect = '1' }
-    if (@('60', '70', '80', '90') -notcontains [string]$it.KnlmRemove) { $it.KnlmRemove = '80' }
+    if (@('60', '70', '80', '90', '95', '100') -notcontains [string]$it.KnlmRemove) { $it.KnlmRemove = '80' }
     if ([string]$it.KnlmSkin -ne '0') { $it.KnlmSkin = '1' }
+    if ([string]$it.KnlmLowLight -ne '0') { $it.KnlmLowLight = '1' }
+    if ($GrainShapes -notcontains [string]$it.GrainShape) { $it.GrainShape = 'auto' }
     Update-ItemText $it
 }
 
@@ -5641,11 +6316,21 @@ function Update-ItemText($it) {
     $it.EncText = (Get-EncoderDef $it.Encoder).Short
     if ($it.Crf -eq 0) { $it.CrfText = 'default' } else { $it.CrfText = [string]$it.Crf }
     if ($it.Workflow -eq 5 -or $it.Denoiser -eq 'none') { $it.DnText = 'none' }
-    elseif ($it.Denoiser -eq 'knlm' -and $it.Workflow -ne 4) { $it.DnText = 'KNLM GPU' }
-    else { $it.DnText = 'hqdn3d' }
+    else { $it.DnText = 'KNLM GPU' }
     $it.AudioText = 'none'
     foreach ($t in $it.AudioTracks) { if ($t.Index -eq $it.AudioIdx) { $it.AudioText = ('{0} {1}ch' -f $t.Lang, $t.Ch) } }
     if ($it.AudFormat -eq 'copy' -and $it.AudioText -ne 'none') { $it.AudioText += ' copy' }
+    $i2 = Get-Audio2Idx $it
+    if ($i2 -ge 0) { foreach ($t in $it.AudioTracks) { if ([int]$t.Index -eq $i2) { $it.AudioText += (' + {0}' -f $t.Lang) } } }
+}
+
+# 1.1.1-rc5: the second track the file will get [-1 = none]. AudioIdx2 -2 = the automatic pick.
+function Get-Audio2Idx($it) {
+    if ([string]$it.AudSecond -eq 'off' -or [string]$it.AudSecond -eq '') { return -1 }
+    $i2 = [int]$it.AudioIdx2
+    if ($i2 -eq -2) { $i2 = Get-SecondPick $it.AudioTracks ([int]$it.AudioIdx) }
+    if ($i2 -eq [int]$it.AudioIdx) { return -1 }
+    return $i2
 }
 
 function Get-WfNote($it) {
@@ -5676,8 +6361,8 @@ function New-QueueItem([string]$path) {
             AudioTracks = $aud.Tracks; AudioIdx = [int]$aud.Pick; SubTracks = $subs; SubKeep = @(); SubDefault = -2
             Profile = ''; Workflow = [int]$info.Suggest; Mode = 1; Grain = 3; Crf = 30; Denoiser = 'knlm'; GrainStr = '2.8'
             Encoder = 'mainline'; Crop = 'auto'; Preset = ''; Keyint = ''; SvtParams = ''; Resize = ''; Tune = ''; VBoost = ''; FilmGrain = ''; GrainIso = ''; SceneKf = '0'
-            KnlmAuto = '1'; KnlmScale = 1.0; KnlmD = '1'; KnlmA = '2'; KnlmProtect = '1'; KnlmRemove = '80'; KnlmSkin = '1'; DarkTune = '0'
-            AudFormat = 'opus'; AudChannels = 'auto'; AudKbps = ''; AudNorm = '1'
+            KnlmAuto = '1'; KnlmScale = 1.0; KnlmD = '1'; KnlmA = '2'; KnlmProtect = '1'; KnlmRemove = '80'; KnlmSkin = '1'; KnlmLowLight = '1'; GrainShape = 'auto'; DarkTune = '0'
+            AudFormat = 'opus'; AudChannels = 'auto'; AudKbps = ''; AudNorm = '1'; AudLoud = '-18'; AudDialog = '2'; AudSecond = 'off'; AudioIdx2 = -2
             OutDir = ''; OutName = '{name}_AV1_{res}_{grain}'; OutExists = 'number'; SrcInfo = ''
             Status = 'Ready'; WfText = ''; GrainText = ''; DnText = ''; AudioText = ''; Quality = ''; EncText = ''; CrfText = ''
             SrcGB = 0.0; OutPath = ''; Logged = $false
@@ -5708,13 +6393,15 @@ function Add-Paths([string[]]$paths) {
     }
     $problems = New-Object System.Collections.Generic.List[string]
     $added = New-Object System.Collections.ArrayList
+    # 1.1.1: a set of the queued paths instead of comparing every new file with the whole queue
+    $inQueue = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($q in $G.Queue) { [void]$inQueue.Add([string]$q.Path) }
+    Prefetch-Probes @($files | Where-Object { -not $_.Contains('!') -and -not $inQueue.Contains($_) })
     $k = 0
     foreach ($f in $files) {
         $k++
         if ($f.Contains('!')) { $problems.Add([System.IO.Path]::GetFileName($f) + '  [exclamation marks in names are not supported]'); continue }
-        $dupe = $false
-        foreach ($q in $G.Queue) { if ($q.Path -eq $f) { $dupe = $true } }
-        if ($dupe) { continue }
+        if (-not $inQueue.Add($f)) { continue }
         $G.txtStage.Text = ((T 'Reading file {0} of {1}: {2}') -f $k, $files.Count, [System.IO.Path]::GetFileName($f))
         Gui-Pump
         try {
@@ -5736,7 +6423,7 @@ function Add-Paths([string[]]$paths) {
 # ---------------------------------------------------------------------------------------------
 # v1.0 stage 4: simple view, results, history, queue memory, diagnostics, About, app updates
 # ---------------------------------------------------------------------------------------------
-$AppVersion = '1.1.0'
+$AppVersion = '1.1.1'
 # The GitHub repository of this app, as owner/name [for example RAZBUMN/RazAV1].
 # When set, the window checks it once a day for a newer release.
 $AppRepo = 'RAZBUMN/RazAV1'
@@ -5772,11 +6459,19 @@ function Apply-ViewMode {
 }
 
 # ---- tabs: which settings differ from the profile, and putting a tab back ----
+# 1.1.1: audio loudness targets [LUFS] and dialogue lifts [dB on the centre channel], with their names in the lists
+$AudLouds = @('-16', '-18', '-20')
+$AudLoudNames = @('-16 LUFS  [loud, as before]', '-18 LUFS  [balanced]', '-20 LUFS  [quieter, most room for peaks]')
+$AudDialogs = @('0', '2', '4')
+$AudDialogNames = @('Normal  [as mixed]', 'Clearer  [+2 dB centre]', 'Strong  [+4 dB centre]')
+$AudSeconds = @('off', 'same', 'copy')
+$AudSecondNames = @('Off  [one audio track]', 'Same as the main track  [Opus, loudness, dialogue]', 'Kept as it is  [copy, much bigger for lossless]')
+
 $SectionKeys = @{
     video = @('Encoder', 'Crf', 'Preset', 'Resize', 'Crop')
-    grain = @('Mode', 'Grain', 'GrainIso', 'GrainStr', 'Denoiser', 'KnlmAuto', 'KnlmScale', 'KnlmD', 'KnlmA', 'KnlmProtect', 'KnlmRemove', 'KnlmSkin')
+    grain = @('Mode', 'Grain', 'GrainIso', 'GrainStr', 'Denoiser', 'KnlmAuto', 'KnlmScale', 'KnlmD', 'KnlmA', 'KnlmProtect', 'KnlmRemove', 'KnlmSkin', 'KnlmLowLight', 'GrainShape')
     adv   = @('Keyint', 'Tune', 'VBoost', 'FilmGrain', 'SceneKf', 'DarkTune', 'SvtParams')
-    audio = @('AudFormat', 'AudChannels', 'AudKbps', 'AudNorm')
+    audio = @('AudFormat', 'AudChannels', 'AudKbps', 'AudNorm', 'AudLoud', 'AudDialog', 'AudSecond')
     output = @('OutDir', 'OutName', 'OutExists')
 }
 
@@ -5828,7 +6523,7 @@ function Get-ItemWarnings($it) {
     if ($null -ne $pp -and [string]$pp['stock'] -eq '1' -and $it.Denoiser -ne 'none') { $w += (T 'Stock profile with a denoiser: no longer the plain encoder defaults.') }
     $pv = 0
     if ([int]::TryParse([string]$it.Preset, [ref]$pv) -and $pv -lt 2) { $w += (T 'Presets below 2 are extremely slow: many hours for one film on most PCs.') }
-    if ($it.Denoiser -eq 'knlm' -and -not $G.HasVs -and $it.Workflow -ne 4 -and $it.Workflow -ne 5) { $w += (T 'GPU denoising needs VapourSynth [Setup and updates]; without it this file stops.') }
+    if ($it.Denoiser -eq 'knlm' -and -not $G.HasVs -and $it.Workflow -ne 5) { $w += (T 'GPU denoising needs VapourSynth [Setup and updates]; without it this file stops.') }
     if ($it.Encoder -ne 'mainline' -and (Get-EncoderExe $it.Encoder) -eq '') { $w += (Get-EncoderDef $it.Encoder).Name + ' is not installed yet [Setup and updates].' }
     if ([string]$it.SvtParams -ne '' -and (Test-UnsafeParams $it.SvtParams)) { $w += (T 'The extra options contain characters the engine cannot pass on.') }
     return ($w -join '  ')
@@ -5945,7 +6640,7 @@ function Show-History {
 }
 
 # ---- queue memory [queue.json next to the program] ----
-$QueueKeys = @('Path', 'Profile', 'Workflow', 'Mode', 'Grain', 'Crf', 'Denoiser', 'Encoder', 'Crop', 'Preset', 'Keyint', 'SvtParams', 'Resize', 'Tune', 'VBoost', 'FilmGrain', 'GrainIso', 'GrainStr', 'SceneKf', 'KnlmAuto', 'KnlmScale', 'KnlmD', 'KnlmA', 'KnlmProtect', 'KnlmRemove', 'KnlmSkin', 'DarkTune', 'AudFormat', 'AudChannels', 'AudKbps', 'AudNorm', 'SubDefault', 'OutDir', 'OutName', 'OutExists', 'AudioIdx')
+$QueueKeys = @('Path', 'Profile', 'Workflow', 'Mode', 'Grain', 'Crf', 'Denoiser', 'Encoder', 'Crop', 'Preset', 'Keyint', 'SvtParams', 'Resize', 'Tune', 'VBoost', 'FilmGrain', 'GrainIso', 'GrainStr', 'SceneKf', 'KnlmAuto', 'KnlmScale', 'KnlmD', 'KnlmA', 'KnlmProtect', 'KnlmRemove', 'KnlmSkin', 'KnlmLowLight', 'GrainShape', 'DarkTune', 'AudFormat', 'AudChannels', 'AudKbps', 'AudNorm', 'AudLoud', 'AudDialog', 'AudSecond', 'SubDefault', 'OutDir', 'OutName', 'OutExists', 'AudioIdx', 'AudioIdx2')
 
 function Save-Queue {
     try {
@@ -5958,8 +6653,27 @@ function Save-Queue {
             $list += (New-Object PSObject -Property $o)
         }
         $qp = Join-Path $G.Here 'queue.json'
-        if ($list.Count -eq 0) { Remove-Item -LiteralPath $qp -Force -ErrorAction SilentlyContinue; return }
+        $cp = Join-Path $G.Here 'probe_cache.json'
+        if ($list.Count -eq 0) {
+            Remove-Item -LiteralPath $qp -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $cp -Force -ErrorAction SilentlyContinue
+            return
+        }
         [System.IO.File]::WriteAllText($qp, (ConvertTo-Json -InputObject @($list) -Depth 3))
+        # 1.1.1: what ffprobe said about the queued files, so the next start does not read them again
+        try {
+            $keep = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($it in $G.Queue) { [void]$keep.Add((New-Object System.IO.FileInfo([string]$it.Path)).FullName) }
+            $entries = New-Object System.Collections.Generic.List[object]
+            foreach ($key in @($script:ProbeCache.Keys)) {
+                if ($keep.Contains($key.Split('|')[0])) {
+                    $r = $script:ProbeCache[$key]
+                    $entries.Add((New-Object PSObject -Property @{ K = $key; O = [string]$r.Out; E = [string]$r.Err }))
+                }
+            }
+            [System.IO.File]::WriteAllText($cp, (ConvertTo-Json -InputObject @($entries.ToArray()) -Depth 3 -Compress))
+        }
+        catch { }
     }
     catch { Write-LogFile 'errors.log' ('queue save: ' + $_.Exception.Message) }
 }
@@ -5969,6 +6683,18 @@ function Restore-Queue {
     if (-not (Test-Path -LiteralPath $qp)) { return }
     try {
         $saved = @(ConvertFrom-Json ([System.IO.File]::ReadAllText($qp)))
+        # 1.1.1: unchanged files come back from the saved ffprobe answers; the rest are read several at a time
+        $cp = Join-Path $G.Here 'probe_cache.json'
+        if (Test-Path -LiteralPath $cp) {
+            try {
+                foreach ($e in @(ConvertFrom-Json ([System.IO.File]::ReadAllText($cp)))) {
+                    if ($null -ne $e -and [string]$e.K -ne '') { $script:ProbeCache[[string]$e.K] = New-Object PSObject -Property @{ Out = [string]$e.O; Err = [string]$e.E; Code = 0 } }
+                }
+            }
+            catch { }
+        }
+        $G.txtNow.Text = (T 'Restoring the queue from last time...')
+        Prefetch-Probes @($saved | ForEach-Object { [string]$_.Path } | Where-Object { $_ -ne '' -and (Test-Path -LiteralPath $_) })
         $n = 0
         foreach ($o in $saved) {
             if (-not (Test-Path -LiteralPath ([string]$o.Path))) { continue }
@@ -6354,8 +7080,11 @@ function Get-CommandText($it) {
         $dn += ', d=' + $it.KnlmD + ' a=' + $it.KnlmA
         if ($it.KnlmProtect -eq '1') { $dn += ', detail protection' }
         if ($it.KnlmSkin -eq '1') { $dn += ', skin protection' }
+        if ($it.KnlmLowLight -eq '1') { $dn += ', low-light protection' }
+        if ($it.KnlmAuto -eq '1') { $dn += ', grain shape ' + $it.GrainShape }
     }
-    if ($it.Workflow -eq 4 -and $it.Denoiser -ne 'none') { $dn = 'denoise: ffmpeg hqdn3d [CPU, the tonemap workflow], strength by grain level' }
+    if ($it.Workflow -eq 4 -and $it.Denoiser -eq 'knlm') { $dn = 'HDR to SDR tonemap [Hable] in VapourSynth, ' + $dn }
+    elseif ($it.Workflow -eq 4) { $dn = 'HDR to SDR tonemap [Hable] in ffmpeg, ' + $dn }
     if ($it.Mode -eq 2 -and $it.Grain -ge 2) { $dn += ', per scene from the grain plan' }
     [void]$sb.AppendLine('  ' + $crop)
     [void]$sb.AppendLine('  ' + $dn)
@@ -6368,8 +7097,17 @@ function Get-CommandText($it) {
         $br = 'automatic by channels'
         if ($it.AudKbps -ne '') { $br = $it.AudKbps + 'k' }
         $af = 'aformat=channel_layouts=' + $lay
-        if ($it.AudNorm -eq '1') { $af += ',loudnorm=I=-16:LRA=11:TP=-1.5' }
-        [void]$sb.AppendLine('  ffmpeg -map 0:a:' + $it.AudioIdx + ' -c:a libopus -b:a ' + $br + ' -vbr on -frame_duration:a 10 -af "' + $af + ',aresample=48000"')
+        if ($it.AudDialog -ne '0') { $af += ',centre channel +' + $it.AudDialog + ' dB [dialogue]' }
+        if ($it.AudNorm -eq '1') {
+            [void]$sb.AppendLine('  pass 1: ffmpeg -af "' + $af + ',ebur128"  [measures the loudness of the whole track]')
+            $af += ',volume=[' + $it.AudLoud + ' LUFS minus the measured loudness]dB,aresample=192000,alimiter=limit=-3dBFS'
+        }
+        [void]$sb.AppendLine('  ffmpeg -map 0:a:' + $it.AudioIdx + ' -c:a libopus -b:a ' + $br + ' -vbr on -frame_duration:a 20 -af "' + $af + ',aresample=48000"')
+    }
+    $i2 = Get-Audio2Idx $it
+    if ($i2 -ge 0) {
+        if ([string]$it.AudSecond -eq 'copy' -or $it.AudFormat -eq 'copy') { [void]$sb.AppendLine('  second track: ffmpeg -map 0:a:' + $i2 + ' -c:a copy  [not the default track]') }
+        else { [void]$sb.AppendLine('  second track: ffmpeg -map 0:a:' + $i2 + '  [the same steps as above, its own channels and loudness; not the default track]') }
     }
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('FILE')
@@ -6414,9 +7152,12 @@ function Get-ProfileSummary($it) {
     else {
         $a = 'Opus ' + @{ auto = 'up to 5.1'; keep = 'same channels'; stereo = 'stereo' }[[string]$it.AudChannels]
         if ($it.AudKbps -ne '') { $a += ' ' + $it.AudKbps + 'k' }
-        if ($it.AudNorm -eq '1') { $a += ', even loudness' }
+        if ($it.AudNorm -eq '1') { $a += ', loudness ' + $it.AudLoud + ' LUFS' }
+        if ($it.AudDialog -ne '0') { $a += ', dialogue +' + $it.AudDialog + ' dB' }
         $parts += $a
     }
+    if ([string]$it.AudSecond -eq 'same') { $parts += 'second audio track, same processing' }
+    if ([string]$it.AudSecond -eq 'copy') { $parts += 'second audio track kept as it is' }
     return ($parts -join '  |  ')
 }
 
@@ -6458,11 +7199,13 @@ function Save-ItemAsProfile {
     $v['knlm_protect'] = [string]$it.KnlmProtect
     $v['knlm_remove'] = [string]$it.KnlmRemove
     $v['knlm_skin'] = [string]$it.KnlmSkin
+    $v['knlm_lowlight'] = [string]$it.KnlmLowLight; $v['grain_shape'] = [string]$it.GrainShape
     $v['knlm_scale'] = ([double]$it.KnlmScale).ToString('0.0##', $inv)
     $v['knlm_d'] = [string]$it.KnlmD; $v['knlm_a'] = [string]$it.KnlmA
     $dt = Get-DarkTuneValues $it $p
     $v['luma_bias'] = $dt[0]; $v['enable_qm'] = $dt[1]; $v['qm_min'] = $dt[2]
     $v['audio_format'] = $it.AudFormat; $v['audio_channels'] = $it.AudChannels; $v['audio_kbps'] = $it.AudKbps; $v['audio_norm'] = $it.AudNorm
+    $v['audio_loudness'] = $it.AudLoud; $v['audio_dialogue'] = $it.AudDialog; $v['audio_second'] = $it.AudSecond
     $v['out_dir'] = $it.OutDir; $v['out_name'] = $it.OutName; $v['out_exists'] = $it.OutExists
     $crf = ''
     if ($it.Crf -gt 0) { $crf = [string]$it.Crf }
@@ -6622,7 +7365,6 @@ function Show-Details {
         if ($it.Denoiser -eq 'none') { $G.cbDenoiser.SelectedIndex = 1 } else { $G.cbDenoiser.SelectedIndex = 0 }
         $G.cbDenoiser.IsEnabled = ($it.Workflow -ne 5)
         if ($it.Denoiser -eq 'none') { $G.txtDnNote.Text = (T 'No denoising. Static mode only; the grain choice then just picks a grain table [or none].') }
-        elseif ($it.Workflow -eq 4) { $G.txtDnNote.Text = (T 'The HDR to SDR tonemap workflow uses hqdn3d [the tonemap runs in ffmpeg].') }
         elseif (-not $G.HasVs) { $G.txtDnNote.Text = (T 'VapourSynth is not ready, so this file cannot be denoised and the encode will stop. Install it in Setup and updates, or set the denoiser to None.') + ' ' + $G.VsNote }
         elseif ($it.Workflow -eq 5) { $G.txtDnNote.Text = (T 'Anime gets no denoising.') }
         elseif ($it.Denoiser -eq 'knlm') {
@@ -6641,7 +7383,10 @@ function Show-Details {
         $G.cbGrain.IsEnabled = -not (Test-Measured $it)
         $G.chkProtect.IsChecked = ($it.KnlmProtect -eq '1')
         $G.chkSkin.IsChecked = ($it.KnlmSkin -eq '1')
-        $G.cbKnlmRemove.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]@('60', '70', '80', '90'), [string]$it.KnlmRemove))
+        $G.chkLowLight.IsChecked = ($it.KnlmLowLight -eq '1')
+        $G.cbGrainShape.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]$GrainShapes, [string]$it.GrainShape))
+        $G.cbGrainShape.IsEnabled = ($it.KnlmAuto -eq '1' -and $it.Grain -ge 2)
+        $G.cbKnlmRemove.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]@('60', '70', '80', '90', '95', '100'), [string]$it.KnlmRemove))
         $G.cbKnlmRemove.IsEnabled = ($it.KnlmAuto -eq '1')
         $gsi = 0
         $gsb = 99.0
@@ -6663,11 +7408,14 @@ function Show-Details {
         $G.cbKnlmScale.SelectedIndex = $ki
         $G.cbKnlmD.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]@('0', '1', '2', '3'), [string]$it.KnlmD))
         $G.cbKnlmA.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]@('1', '2', '3', '4'), [string]$it.KnlmA))
-        $G.spKnlm.IsEnabled = ($it.Denoiser -eq 'knlm' -and $G.HasVs -and $it.Workflow -ne 4 -and $it.Workflow -ne 5)
+        $G.spKnlm.IsEnabled = ($it.Denoiser -eq 'knlm' -and $G.HasVs -and $it.Workflow -ne 5)
         $G.cbAudFormat.SelectedIndex = [int]($it.AudFormat -eq 'copy')
         $G.cbAudChannels.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]@('auto', 'keep', 'stereo'), [string]$it.AudChannels))
         $G.tbAudKbps.Text = [string]$it.AudKbps
         $G.chkAudNorm.IsChecked = ($it.AudNorm -eq '1')
+        $G.cbAudLoud.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]$AudLouds, [string]$it.AudLoud))
+        $G.cbAudLoud.IsEnabled = ($it.AudNorm -eq '1')
+        $G.cbAudDialog.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]$AudDialogs, [string]$it.AudDialog))
         $G.spAudOpus.IsEnabled = ($it.AudFormat -ne 'copy')
         if ($it.AudFormat -eq 'copy') { $G.txtAudNote.Text = (T 'The track goes into the new file untouched. Lossless tracks [TrueHD, DTS-HD MA] are 2-6 GB on a film, so the file gets much bigger.') }
         else { $G.txtAudNote.Text = (T 'Encoded while the video encodes, so it adds no time.') }
@@ -6687,6 +7435,16 @@ function Show-Details {
         foreach ($t in $it.AudioTracks) { [void]$G.cbAudio.Items.Add($t.Display) }
         if ($it.AudioIdx -ge 0) { $G.cbAudio.SelectedIndex = $it.AudioIdx }
         $G.cbAudio.IsEnabled = ($sel.Count -eq 1)
+        $G.cbAud2Mode.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]$AudSeconds, [string]$it.AudSecond))
+        $G.cbAudio2.Items.Clear()
+        $autoText = (T 'Automatic  [another language, not commentary]')
+        $ap = Get-SecondPick $it.AudioTracks ([int]$it.AudioIdx)
+        foreach ($t in $it.AudioTracks) { if ([int]$t.Index -eq $ap) { $autoText += ':  ' + $t.Display } }
+        if ($ap -lt 0) { $autoText += ':  ' + (T 'none found') }
+        [void]$G.cbAudio2.Items.Add($autoText)
+        foreach ($t in $it.AudioTracks) { [void]$G.cbAudio2.Items.Add($t.Display) }
+        if ([int]$it.AudioIdx2 -ge 0) { $G.cbAudio2.SelectedIndex = [int]$it.AudioIdx2 + 1 } else { $G.cbAudio2.SelectedIndex = 0 }
+        $G.cbAudio2.IsEnabled = ($sel.Count -eq 1 -and [string]$it.AudSecond -ne 'off')
         Fill-Subs $it -1
         $G.lbSubs.IsEnabled = ($sel.Count -eq 1)
         $G.btnSubToggle.IsEnabled = ($sel.Count -eq 1)
@@ -6770,6 +7528,13 @@ function Write-JobFiles($items, [bool]$analyse) {
         $f.Add('set "S_MODE=' + $mode + '"')
         $f.Add('set "S_GRAIN=' + $grain + '"')
         $f.Add('set "S_CRF=' + $it.Crf + '"')
+        # 1.1.1: what the window already read from the source, so the engine does not ask ffprobe again
+        if ($null -ne $it.Info -and [string]$it.Info.Kind -ne '') {
+            $f.Add('set "SI_KIND=' + (Esc-Cmd ([string]$it.Info.Kind)) + '"')
+            $f.Add('set "SI_MDCV=' + (Esc-Cmd ([string]$it.Info.Mdcv)) + '"')
+            $f.Add('set "SI_CLL=' + (Esc-Cmd ([string]$it.Info.Cll)) + '"')
+            $f.Add('set "SI_TEXT=' + (Esc-Cmd ([string]$it.Info.Text)) + '"')
+        }
         $subSel = ''
         if (@($it.SubKeep).Count -gt 0) {
             $f.Add('set "S_SUBS=1"')
@@ -6790,8 +7555,14 @@ function Write-JobFiles($items, [bool]$analyse) {
         $lang = 'und'
         foreach ($t in $it.AudioTracks) { if ($t.Index -eq $it.AudioIdx) { $lang = $t.Lang } }
         $f.Add('set "AUD_LANG=' + (Esc-Cmd $lang) + '"')
+        $i2 = Get-Audio2Idx $it
+        $lang2 = 'und'
+        foreach ($t in $it.AudioTracks) { if ([int]$t.Index -eq $i2) { $lang2 = $t.Lang } }
+        $f.Add('set "AUD2_IDX=' + $i2 + '"')
+        $f.Add('set "AUD2_LANG=' + (Esc-Cmd $lang2) + '"')
+        # rc9: keys the engine reads; the window turns crf, mode, grain and subs into S_ values above
         foreach ($k in $ProfileDefaults.Keys) {
-            if ($k -eq 'description') { continue }
+            if (@('description', 'crf', 'crf_tv', 'mode', 'grain', 'subs', 'encoder', 'preset_4k') -contains $k) { continue }
             $v = [string]$p[$k]
             if ($k -eq 'denoiser') { $v = $it.Denoiser }
             $f.Add('set "PF_' + $k + '=' + (Esc-Cmd $v) + '"')
@@ -6814,6 +7585,8 @@ function Write-JobFiles($items, [bool]$analyse) {
         $f.Add('set "PF_knlm_protect=' + $it.KnlmProtect + '"')
         $f.Add('set "PF_knlm_remove=' + $it.KnlmRemove + '"')
         $f.Add('set "PF_knlm_skin=' + $it.KnlmSkin + '"')
+        $f.Add('set "PF_knlm_lowlight=' + $it.KnlmLowLight + '"')
+        $f.Add('set "PF_grain_shape=' + $it.GrainShape + '"')
         $f.Add('set "PF_knlm_d=' + $it.KnlmD + '"')
         $f.Add('set "PF_knlm_a=' + $it.KnlmA + '"')
         $dt = Get-DarkTuneValues $it $p
@@ -6824,6 +7597,9 @@ function Write-JobFiles($items, [bool]$analyse) {
         $f.Add('set "PF_audio_channels=' + $it.AudChannels + '"')
         $f.Add('set "PF_audio_kbps=' + $it.AudKbps + '"')
         $f.Add('set "PF_audio_norm=' + $it.AudNorm + '"')
+        $f.Add('set "PF_audio_loudness=' + $it.AudLoud + '"')
+        $f.Add('set "PF_audio_dialogue=' + $it.AudDialog + '"')
+        $f.Add('set "PF_audio_second=' + $it.AudSecond + '"')
         $f.Add('set "PF_out_dir=' + (Esc-Cmd ([string]$it.OutDir).TrimEnd('\')) + '"')
         $f.Add('set "PF_out_name=' + (Esc-Cmd $it.OutName) + '"')
         $f.Add('set "PF_out_exists=' + $it.OutExists + '"')
@@ -7166,7 +7942,14 @@ function Poll-Status {
     $G.LoadText = ''
     $lf = Join-Path $G.JobDir 'load.txt'
     if ((Test-Path -LiteralPath $lf) -and ((Get-Date) - (Get-Item -LiteralPath $lf).LastWriteTime).TotalSeconds -lt 12) {
-        $ld = Read-KeyValueFile $lf
+        # rc3: read without locking; the watcher rewrites this file every 3 s and a locked read filled errors.log
+        $ld = @{}
+        try {
+            $fs = New-Object System.IO.FileStream($lf, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+            try { $rd = New-Object System.IO.StreamReader($fs); $txt = $rd.ReadToEnd() } finally { $fs.Close() }
+            foreach ($ln in ($txt -split "`r?`n")) { $q = $ln.IndexOf('='); if ($q -gt 0) { $ld[$ln.Substring(0, $q).Trim()] = $ln.Substring($q + 1).Trim() } }
+        }
+        catch { $ld = @{} }
         $lc = [int](To-Num $ld['cpu']); $lg = [int](To-Num $ld['gpu'])
         $parts = @()
         if ([string]$ld['cpu'] -ne '' -and $lc -ge 0) { $parts += ('CPU ' + $lc + '%') }
@@ -7393,7 +8176,7 @@ function Switch-Pause {
     # a second press within 2 s [a double click, or Enter/Space on the focused button] is ignored
     if ($null -ne $G.PauseAt -and ((Get-Date) - $G.PauseAt).TotalSeconds -lt 2) { return }
     $G.PauseAt = Get-Date
-    if (-not ('Av1Suspend' -as [type])) { Add-Type -TypeDefinition $SuspendSource -Language CSharp }
+    Add-CachedType 'Av1Suspend' $SuspendSource
     if ((Get-PausedCount) -gt 0) {
         foreach ($id in @($G.PausedPids)) { if ($null -ne $id) { try { [void][Av1Suspend]::Set([int]$id, $false) } catch { } } }
         $G.PausedPids = @()
@@ -7415,7 +8198,7 @@ function Switch-Pause {
 function Stop-Engine {
     $G.Aborted = $true
     if ((Get-PausedCount) -gt 0) {
-        if (-not ('Av1Suspend' -as [type])) { Add-Type -TypeDefinition $SuspendSource -Language CSharp }
+        Add-CachedType 'Av1Suspend' $SuspendSource
         foreach ($id in @($G.PausedPids)) { if ($null -ne $id) { try { [void][Av1Suspend]::Set([int]$id, $false) } catch { } } }
         $G.PausedPids = @()
     }
@@ -7648,7 +8431,7 @@ function Save-Plan {
     foreach ($r in $E.Rows) { $out.Add(('{0},{1},{2},{3},{4}' -f $r.StartRaw, $r.EndRaw, $r.NoiseRaw, $r.Level, $r.Iso)) }
     [System.IO.File]::WriteAllLines($E.Csv, $out.ToArray())
     # the encode rebuilds these from the plan
-    foreach ($f in @('denoise.cmd', 'grain_timed.tbl')) { Remove-Item -LiteralPath (Join-Path $E.Dir $f) -Force -ErrorAction SilentlyContinue }
+    foreach ($f in @('grain_timed.tbl')) { Remove-Item -LiteralPath (Join-Path $E.Dir $f) -Force -ErrorAction SilentlyContinue }
     $E.Dirty = $false
     $E.txtPlanStatus.Text = ((T 'Saved at {0}. The analysed plan is kept as plan_original.csv.') -f (Get-Date -Format 'HH:mm:ss'))
 }
@@ -7810,7 +8593,7 @@ function Show-Settings {
     $w.Owner = $G.Win
     $G.SW = $w
     foreach ($n in @('tbSvt', 'tbTables', 'tbVs', 'tbDevice', 'tbLang', 'tbWait', 'cbDefProfile', 'txtVsResult', 'btnSvt', 'btnTables', 'btnVs', 'btnCheckVs', 'btnGpu', 'btnSave', 'btnCancel',
-            'txtPack', 'btnPack', 'btnSvtCheck', 'btnSvtInstall', 'btnSvtBack', 'chkQuality', 'chkConsole', 'hdSvt', 'hdTables', 'hdVs',  'cbScale', 'cbLang', 'cbDefAudFormat', 'cbDefAudCh', 'chkDefAudNorm', 'cbDefCrop', 'tbDefOutDir', 'tbDefOutName', 'cbDefOutExists')) { $G['S_' + $n] = $w.FindName($n) }
+            'txtPack', 'btnPack', 'btnSvtCheck', 'btnSvtInstall', 'btnSvtBack', 'chkQuality', 'chkConsole', 'hdSvt', 'hdTables', 'hdVs',  'cbScale', 'cbLang', 'cbDefAudFormat', 'cbDefAudCh', 'chkDefAudNorm', 'cbDefAudLoud', 'cbDefAudDialog', 'cbDefCrop', 'tbDefOutDir', 'tbDefOutName', 'cbDefOutExists')) { $G['S_' + $n] = $w.FindName($n) }
     $G.Raw = Get-Config $G.Here
     $G.S_tbSvt.Text = $G.Raw['SVT_EXE']
     $G.S_tbTables.Text = $G.Raw['DIR_TABLES']
@@ -7839,6 +8622,10 @@ function Show-Settings {
     foreach ($t in @('Auto  [7.1 becomes 5.1]', 'Keep the channels', 'Stereo')) { [void]$G.S_cbDefAudCh.Items.Add((T $t)) }
     $G.S_cbDefAudCh.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]@('auto', 'keep', 'stereo'), [string]$G.Raw['DEF_AUDIO_CHANNELS']))
     $G.S_chkDefAudNorm.IsChecked = ([string]$G.Raw['DEF_AUDIO_NORM'] -ne '0')
+    foreach ($t in $AudLoudNames) { [void]$G.S_cbDefAudLoud.Items.Add((T $t)) }
+    $G.S_cbDefAudLoud.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]$AudLouds, [string]$G.Raw['DEF_AUDIO_LOUDNESS']))
+    foreach ($t in $AudDialogNames) { [void]$G.S_cbDefAudDialog.Items.Add((T $t)) }
+    $G.S_cbDefAudDialog.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]$AudDialogs, [string]$G.Raw['DEF_AUDIO_DIALOGUE']))
     foreach ($t in @('Auto  [remove black bars]', 'Off')) { [void]$G.S_cbDefCrop.Items.Add((T $t)) }
     $G.S_cbDefCrop.SelectedIndex = [int]([string]$G.Raw['DEF_CROP'] -eq 'off')
     $G.S_tbDefOutDir.Text = [string]$G.Raw['DEF_OUT_DIR']
@@ -7934,6 +8721,8 @@ function Show-Settings {
             $G.Raw['DEF_AUDIO_FORMAT'] = @('opus', 'copy')[[math]::Max(0, $G.S_cbDefAudFormat.SelectedIndex)]
             $G.Raw['DEF_AUDIO_CHANNELS'] = @('auto', 'keep', 'stereo')[[math]::Max(0, $G.S_cbDefAudCh.SelectedIndex)]
             if ($G.S_chkDefAudNorm.IsChecked) { $G.Raw['DEF_AUDIO_NORM'] = '1' } else { $G.Raw['DEF_AUDIO_NORM'] = '0' }
+            $G.Raw['DEF_AUDIO_LOUDNESS'] = $AudLouds[[math]::Max(0, $G.S_cbDefAudLoud.SelectedIndex)]
+            $G.Raw['DEF_AUDIO_DIALOGUE'] = $AudDialogs[[math]::Max(0, $G.S_cbDefAudDialog.SelectedIndex)]
             $G.Raw['DEF_CROP'] = @('auto', 'off')[[math]::Max(0, $G.S_cbDefCrop.SelectedIndex)]
             $od = $G.S_tbDefOutDir.Text.Trim().Trim('"')
             if ($od -ne '' -and ($od -notmatch '^([A-Za-z]:\\|\\\\)' -or $od -match '[*?"<>|%!]')) { Gui-Msg 'Default output folder: a full path like D:\AV1 or \\NAS\Films, or blank for next to the source.'; return }
@@ -8121,14 +8910,14 @@ function Start-Gui {
         })
     foreach ($n in @('btnSetup', 'btnSettings', 'txtSub', 'spQueueTools', 'btnAddFiles', 'btnAddFolder', 'btnRemove', 'btnClear', 'btnSelectAll', 'lvQueue', 'txtEmpty',
             'spPlanTools', 'btnAnalyse', 'btnPlan', 'txtPlan',
-            'spDetails', 'txtSource', 'txtNote', 'cbProfile', 'txtProfile', 'cbWorkflow', 'cbMode', 'cbGrain', 'cbDenoiser', 'txtDnNote', 'tbCrf', 'cbAudio', 'lbSubs',
+            'spDetails', 'txtSource', 'txtNote', 'cbProfile', 'txtProfile', 'cbWorkflow', 'cbMode', 'cbGrain', 'cbDenoiser', 'txtDnNote', 'tbCrf', 'cbAudio', 'cbAud2Mode', 'cbAudio2', 'lbSubs',
             'cbEncoder', 'txtEncoder', 'cbCrop', 'tbPreset', 'tbKeyint', 'tbSvtParams', 'txtParams',
             'cbResize', 'tbTune', 'tbVboost', 'tbFilmGrain', 'btnSaveProfile', 'cbGrainIso', 'cbGrainStr', 'chkSceneKf',
             'tabDetails', 'tabVideo', 'tabGrain', 'tabAudio', 'tabSubs', 'tabAdv', 'btnResetVideo', 'btnResetGrain', 'btnResetAdv',
-            'spKnlm', 'chkKnlmAuto', 'chkProtect', 'chkSkin', 'cbKnlmRemove', 'cbKnlmScale', 'cbKnlmD', 'cbKnlmA', 'chkDarkTune',
+            'spKnlm', 'chkKnlmAuto', 'chkProtect', 'chkSkin', 'chkLowLight', 'cbGrainShape', 'cbKnlmRemove', 'cbKnlmScale', 'cbKnlmD', 'cbKnlmA', 'chkDarkTune',
             'btnSubToggle', 'btnSubUp', 'btnSubDown', 'cbSubDefault',
             'tabOutput', 'tabSource', 'tabCommand', 'cbOutWhere', 'dpOutDir', 'btnOutBrowse', 'tbOutDir', 'tbOutName', 'txtOutPreview', 'cbOutExists',
-            'btnResetOutput', 'tbSrcInfo', 'btnCopyCmd', 'tbCmd', 'cbCrfPick', 'cbAudFormat', 'spAudOpus', 'cbAudChannels', 'tbAudKbps', 'chkAudNorm', 'txtAudNote', 'btnResetAudio', 'txtProfileSum',
+            'btnResetOutput', 'tbSrcInfo', 'btnCopyCmd', 'tbCmd', 'cbCrfPick', 'cbAudFormat', 'spAudOpus', 'cbAudChannels', 'tbAudKbps', 'chkAudNorm', 'cbAudLoud', 'cbAudDialog', 'txtAudNote', 'btnResetAudio', 'txtProfileSum',
             'txtWarn', 'cbSimpleQ', 'tabPages', 'tabFiles', 'tabEncoding', 'bdStrip', 'txtStrip', 'txtStripPct', 'pbStrip', 'hdrFiles', 'hdrEncoding', 'btnSimple', 'btnHistory', 'btnAbout', 'btnUp', 'btnDown', 'btnOpenOut', 'btnPlayOut', 'btnDiag',
             'btnPause', 'btnStop', 'btnAbort', 'btnStart', 'wpGlobal', 'cbCpu', 'cbDone', 'chkApprove', 'txtNow', 'txtPct', 'txtStage', 'pb', 'wpStats',
             'stSize', 'stSizeSub', 'stEta', 'stEtaSub', 'stSpeed', 'stSpeedSub', 'stRate', 'stRateSub', 'stFrames', 'stFramesSub',
@@ -8150,6 +8939,10 @@ function Start-Gui {
     [void]$G.cbGrainStr.Items.Add((T 'All of it  [100%, RAZ Triangle]'))
     [void]$G.cbGrainStr.Items.Add((T 'More  [120%]'))
     [void]$G.cbGrainStr.Items.Add((T 'Much more  [150%]'))
+    [void]$G.cbGrainShape.Items.Add((T 'Like the film  [measured, RAZ Triangle]'))
+    [void]$G.cbGrainShape.Items.Add((T 'Fine  [single-pixel grain, as in 1.1]'))
+    [void]$G.cbGrainShape.Items.Add((T 'Medium clumps'))
+    [void]$G.cbGrainShape.Items.Add((T 'Coarse clumps  [16mm, old film]'))
     [void]$G.cbCrop.Items.Add((T 'Auto  [scans the whole film, keeps every aspect ratio]'))
     [void]$G.cbCrop.Items.Add((T 'Off  [keep the full frame]'))
     [void]$G.cbResize.Items.Add((T 'As the workflow sets it'))
@@ -8167,6 +8960,9 @@ function Start-Gui {
     [void]$G.cbAudChannels.Items.Add((T 'Auto  [7.1 and 6.1 become 5.1, smaller stays as it is]'))
     [void]$G.cbAudChannels.Items.Add((T 'Keep the channels  [7.1 stays 7.1]'))
     [void]$G.cbAudChannels.Items.Add((T 'Stereo  [for TV speakers and headphones]'))
+    foreach ($t in $AudLoudNames) { [void]$G.cbAudLoud.Items.Add((T $t)) }
+    foreach ($t in $AudDialogNames) { [void]$G.cbAudDialog.Items.Add((T $t)) }
+    foreach ($t in $AudSecondNames) { [void]$G.cbAud2Mode.Items.Add((T $t)) }
     foreach ($v in $KnlmScales) {
         $lbl = 'x' + ([double]$v).ToString('0.0#', $inv)
         if ($v -eq 1.0) { $lbl += '  ' + (T '[as measured]') } elseif ($v -lt 1.0) { $lbl += '  ' + (T '[gentler, keeps more grain]') } else { $lbl += '  ' + (T '[stronger, smaller files]') }
@@ -8176,6 +8972,8 @@ function Start-Gui {
     [void]$G.cbKnlmRemove.Items.Add((T '70%  [more real texture, a bit bigger]'))
     [void]$G.cbKnlmRemove.Items.Add((T '80%  [RAZ Triangle]'))
     [void]$G.cbKnlmRemove.Items.Add((T '90%  [smoother, smaller]'))
+    [void]$G.cbKnlmRemove.Items.Add((T '95%  [very smooth, for very grainy films]'))
+    [void]$G.cbKnlmRemove.Items.Add((T '100%  [strongest, can look waxy]'))
     [void]$G.cbKnlmD.Items.Add((T '0  [this frame only, weakest]'))
     [void]$G.cbKnlmD.Items.Add((T '1  [one each side, RAZ Triangle]'))
     [void]$G.cbKnlmD.Items.Add((T '2  [two each side, cleaner]'))
@@ -8340,7 +9138,7 @@ function Start-Gui {
         })
     $G.cbKnlmRemove.Add_SelectionChanged({
             if ($G.Loading -or $G.cbKnlmRemove.SelectedIndex -lt 0) { return }
-            $v = @('60', '70', '80', '90')[$G.cbKnlmRemove.SelectedIndex]
+            $v = @('60', '70', '80', '90', '95', '100')[$G.cbKnlmRemove.SelectedIndex]
             Edit-Selected { param($it) $it.KnlmRemove = $v }
         })
     $G.chkSkin.Add_Click({
@@ -8348,6 +9146,17 @@ function Start-Gui {
             $v = '0'
             if ($G.chkSkin.IsChecked) { $v = '1' }
             Edit-Selected { param($it) $it.KnlmSkin = $v }
+        })
+    $G.chkLowLight.Add_Click({
+            if ($G.Loading) { return }
+            $v = '0'
+            if ($G.chkLowLight.IsChecked) { $v = '1' }
+            Edit-Selected { param($it) $it.KnlmLowLight = $v }
+        })
+    $G.cbGrainShape.Add_SelectionChanged({
+            if ($G.Loading -or $G.cbGrainShape.SelectedIndex -lt 0) { return }
+            $v = [string]$GrainShapes[$G.cbGrainShape.SelectedIndex]
+            Edit-Selected { param($it) $it.GrainShape = $v }
         })
     $G.chkProtect.Add_Click({
             if ($G.Loading) { return }
@@ -8447,6 +9256,16 @@ function Start-Gui {
             if ($G.chkAudNorm.IsChecked) { $v = '1' }
             Edit-Selected { param($it) $it.AudNorm = $v }
         })
+    $G.cbAudLoud.Add_SelectionChanged({
+            if ($G.Loading -or $G.cbAudLoud.SelectedIndex -lt 0) { return }
+            $v = $AudLouds[$G.cbAudLoud.SelectedIndex]
+            Edit-Selected { param($it) $it.AudLoud = $v }
+        })
+    $G.cbAudDialog.Add_SelectionChanged({
+            if ($G.Loading -or $G.cbAudDialog.SelectedIndex -lt 0) { return }
+            $v = $AudDialogs[$G.cbAudDialog.SelectedIndex]
+            Edit-Selected { param($it) $it.AudDialog = $v }
+        })
     $G.tbAudKbps.Add_TextChanged({
             if ($G.Loading) { return }
             $t = $G.tbAudKbps.Text.Trim()
@@ -8509,6 +9328,17 @@ function Start-Gui {
             $a = $G.cbAudio.SelectedIndex
             Edit-Selected { param($it) $it.AudioIdx = $a }
         })
+    $G.cbAud2Mode.Add_SelectionChanged({
+            if ($G.Loading -or $G.cbAud2Mode.SelectedIndex -lt 0) { return }
+            $v = $AudSeconds[$G.cbAud2Mode.SelectedIndex]
+            Edit-Selected { param($it) $it.AudSecond = $v }
+        })
+    $G.cbAudio2.Add_SelectionChanged({
+            if ($G.Loading -or $G.cbAudio2.SelectedIndex -lt 0) { return }
+            $a = $G.cbAudio2.SelectedIndex - 1
+            if ($a -lt 0) { $a = -2 }
+            Edit-Selected { param($it) $it.AudioIdx2 = $a }
+        })
     $G.btnSubToggle.Add_Click({
             Edit-Subs { param($list, $src) if ($list.Contains($src)) { $list.Remove($src) } else { [void]$list.Add($src) } }
         })
@@ -8555,7 +9385,7 @@ function Start-Gui {
                 if ($ans -eq 'Yes') {
                     foreach ($it in $have) {
                         $pd = Get-PlanDir $it
-                        foreach ($f in @('plan.csv', 'plan_original.csv', 'denoise.cmd', 'grain_timed.tbl')) { Remove-Item -LiteralPath (Join-Path $pd $f) -Force -ErrorAction SilentlyContinue }
+                        foreach ($f in @('plan.csv', 'plan_original.csv', 'grain_timed.tbl')) { Remove-Item -LiteralPath (Join-Path $pd $f) -Force -ErrorAction SilentlyContinue }
                     }
                 }
                 else { $sel = @($sel | Where-Object { $have -notcontains $_ }) }
@@ -8631,18 +9461,16 @@ try {
         'tables'    { Invoke-Tables }
         'keyframes' { Invoke-Keyframes }
         'srcinfo'   { Invoke-SrcInfo }
-        'audiolist' { Invoke-AudioList }
         'probes'    { Invoke-Probes }
         'estimate'  { Invoke-Estimate }
         'vpy'       { Invoke-Vpy }
         'vscheck'   { Invoke-VsCheck }
+        'index'     { Invoke-Index }
         'gputest'   { Invoke-GpuTest }
         'calibrate' { Invoke-Calibrate }
         'quality'   { Invoke-Quality }
         'watch'     { Invoke-Watch }
         'notify'    { Invoke-Notify }
-        'power'     { Invoke-Power }
-        'sendto'    { Invoke-SendTo }
         'gui'       { Start-Gui }
     }
 }
