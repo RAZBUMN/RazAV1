@@ -1,21 +1,25 @@
 # Third-party software and credits
 
-RazAV1 is a front end. It does not contain or ship any of the programs below.
-When you press **Set up everything** or **Build latest**, it downloads each one on your PC from
-its official source, and compiles the encoders from their official source code. Each program
-stays under its own licence, and the credit for it goes to its authors.
+RazAV1 is a front end. It does not contain or ship any of the programs or models below.
+When you press **Set up everything**, **Build latest** or the AI OCR download in **Setup and updates**,
+it downloads each one on your PC from its official source, and compiles the encoders from their
+official source code. Each one stays under its own licence, and the credit for it goes to its authors.
 
 | Component | Used for | Authors / source | Licence |
 |---|---|---|---|
 | **SVT-AV1** | the AV1 encoder (compiled on your PC) | Alliance for Open Media — github.com/AOMediaCodec/SVT-AV1 | BSD 3-Clause Clear + Alliance for Open Media Patent License 1.0 |
 | **SVT-AV1-Essential** | optional encoder (fork) | nekotrix — github.com/nekotrix/SVT-AV1-Essential | same as SVT-AV1 (BSD + AOM Patent License 1.0) |
 | **SVT-AV1-HDR** | optional encoder (fork, successor of SVT-AV1-PSY) | juliobbv — github.com/juliobbv-p/svt-av1-hdr | same as SVT-AV1 (BSD + AOM Patent License 1.0) |
-| **FFmpeg** (ffmpeg, ffprobe) | decoding, filters, audio, muxing, quality scores | FFmpeg developers — ffmpeg.org; Windows builds by BtbN — github.com/BtbN/FFmpeg-Builds | the GPL builds used here are GPL (FFmpeg itself is LGPL 2.1+ / GPL 2+; libvmaf inside is Apache 2.0) |
-| **VapourSynth** | runs the GPU denoiser | Fredrik Mellbin and contributors — github.com/vapoursynth/vapoursynth | LGPL 2.1 |
+| **FFmpeg** (ffmpeg, ffprobe) | decoding, filters, audio, muxing, quality and banding scores | FFmpeg developers — ffmpeg.org; Windows builds by BtbN — github.com/BtbN/FFmpeg-Builds | the GPL builds used here are GPL (FFmpeg itself is LGPL 2.1+ / GPL 2+) |
+| **VMAF** (inside FFmpeg) | quality scores, CAMBI banding scores | Netflix — github.com/Netflix/vmaf | BSD+Patent (BSD-2-Clause-Patent) |
+| **VapourSynth** | runs the GPU denoiser and reads the source frame by frame | Fredrik Mellbin and contributors — github.com/vapoursynth/vapoursynth | LGPL 2.1 |
 | **Python** (embeddable) | needed by VapourSynth | Python Software Foundation — python.org | PSF License |
 | **KNLMeansCL** | GPU denoiser (non-local means, OpenCL) | Khanattila; VapourSynth package by Jaded Encoding Thaumaturgy — github.com/Khanattila/KNLMeansCL, pypi.org/project/vapoursynth-knlmeanscl | GPL v3 (original); see the package's LICENSE |
 | **L-SMASH Works** | reads the source in VapourSynth | HomeOfAviSynthPlusEvolution and contributors — github.com/HomeOfAviSynthPlusEvolution/L-SMASH-Works | see the project's licence |
-| **VMAF** (inside FFmpeg) | quality scores | Netflix — github.com/Netflix/vmaf | Apache 2.0 |
+| **BestSource**, **FFMS2** | other source readers, used only if already installed in VapourSynth (not downloaded) | Fredrik Mellbin, the FFMS team — github.com/vapoursynth/bestsource, github.com/FFMS/ffms2 | MIT |
+| **llama.cpp** (llama-server, Vulkan build) | runs the optional AI OCR on the GPU | Georgi Gerganov and the ggml authors — github.com/ggml-org/llama.cpp | MIT |
+| **GLM-OCR** (Q8_0 GGUF and its vision projector) | the optional AI OCR model [1.4 GB, downloaded only when you choose it] | Z.ai (Zhipu AI) — github.com/zai-org/GLM-OCR; GGUF conversion by ggml-org — huggingface.co/ggml-org/GLM-OCR-GGUF | MIT (model weights) |
+| **Windows OCR**, **Windows spell checker** | reading picture subtitles and checking the words | Microsoft, part of Windows 10 and 11 (not downloaded) | Windows licence terms |
 | **Visual Studio Build Tools, CMake, NASM** | compiling the encoders (installed with winget, only if missing) | Microsoft; Kitware; the NASM team | Microsoft licence terms (accepted during install); BSD 3-Clause; BSD 2-Clause |
 | **curl, tar** | downloading and unpacking | built into Windows 10 1803 and newer | curl licence; BSD |
 
@@ -29,18 +33,19 @@ This project is MIT licensed, and the downloaded programs are not part of it. If
 redistributing those programs yourself. Then their licences apply to you. In particular, the GPL ones
 (FFmpeg GPL builds, KNLMeansCL) require that you include their licence texts and say where their
 source code can be obtained. The SVT-AV1 family requires that the AOM Patent License travels with
-the binaries. The simplest way to stay clear of all of that is to share the project itself, and let
+the binaries. The `ai` folder (llama.cpp and the GLM-OCR model) is MIT licensed: if you share it,
+keep their licence and copyright notices with it. The simplest way to stay clear of all of that is to share the project itself, and let
 **Set up everything** fetch the programs on the other PC.
 
 ## Not affiliated
 
 This project is not affiliated with or endorsed by the Alliance for Open Media, the FFmpeg project,
-VapourSynth, Netflix, Microsoft, or the authors of the encoder forks. All names belong to their owners
+VapourSynth, Netflix, Microsoft, Z.ai, the ggml project, or the authors of the encoder forks. All names belong to their owners
 and are used only to say which software is used.
 
 ## Film grain tables
 
-The grain table generator in `av1_helper.ps1` is a port of `generate_photon_noise()` from libaom's
+The grain table generator in `lib\core.ps1` is a port of `generate_photon_noise()` from libaom's
 `examples/photon_noise_table.c`:
 
     Copyright (c) 2021, Alliance for Open Media. All rights reserved.

@@ -21,7 +21,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-This licence covers the files of this project only: the scripts, the window
-and the profiles. The encoders, ffmpeg, VapourSynth and the plugins that the
-program downloads are separate programs under their own licences, listed in
+This licence covers the files of this project only: the scripts, the window,
+the language files and the profiles. RazAV1 does not include any third-party
+program or model. The encoders, FFmpeg, VapourSynth and its plugins, Python,
+llama.cpp and the GLM-OCR model that the program downloads on your PC are
+separate works under their own licences, listed in THIRD_PARTY_NOTICES.md.
+The grain table generator is a port of code from libaom, whose BSD 2-Clause
+licence and Alliance for Open Media Patent License 1.0 notice are also in
 THIRD_PARTY_NOTICES.md.
