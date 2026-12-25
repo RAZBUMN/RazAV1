@@ -32,6 +32,9 @@ knlm_lowlight=1
 # measured plan: how much of each scene's grain is removed [60, 70, 80 or 90 percent of its energy];
 # the rest stays as real grain, the removed part comes back as film grain synthesis
 knlm_remove=80
+# 1.2.0: each scene's removal may move this many points around it [0, 5 or 10]: grainier and faster scenes lose
+# more of their grain, darker and cleaner ones keep more
+knlm_adapt=10
 # temporal radius [1 = previous and next frame; 2 is stronger on grain but about half the GPU speed]
 knlm_d=1
 # search radius [2 is the usual; 3 finds more matches, slower]
@@ -56,6 +59,10 @@ grain_iso=
 grain_strength=100
 # 1.1.1: how the grain clumps: auto [measured with the film], fine [1.1], medium or coarse
 grain_shape=auto
+# rc7: colour grain: auto [measured with the film] or off [brightness grain only]
+grain_color=auto
+# rc10: image subtitles [Blu-ray PGS]: replace [text only], both [text and the images] or off
+sub_ocr=replace
 # v1: keyframes on scene cuts [1 = on, experimental]
 scene_kf=0
 # v1: audio [blank = Settings > Defaults]: audio_format opus or copy, audio_channels auto, keep or stereo,

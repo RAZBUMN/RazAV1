@@ -1,5 +1,439 @@
 # Changelog
 
+## 1.2.0
+
+The biggest update so far. The release candidates below [rc1 to rc13] have every detail; in short:
+
+- **New layout**: every group of settings has its own page [Files, Video, Denoise and grain, Audio,
+  Subtitles, Output, Advanced, Encoding, App settings], with the file list beside each settings page.
+- **Chunks side by side**: the film is encoded in chunks of about a minute at scene cuts, several at
+  once, with resume per chunk. The preview reel, the estimate and the VMAF score come from real chunks a
+  few minutes in, while the encode goes on.
+- **The engine is PowerShell now** [the .bat only forwards a job], with one settings table for profiles,
+  the queue and the job files.
+- **Grain**: measured better [texture check, clump size, brightness balance, colour grain], the removal
+  share moves per scene [Per scene, up to 10 points], and the grain put back always matches the denoise
+  that runs.
+- **Blu-ray subtitles to text**: Windows OCR with the Windows spell checker and the film's own words,
+  SDH brackets, speaker tags and music notes; optional AI OCR [GLM-OCR through llama.cpp on the GPU];
+  Test OCR, Read to SRT now and compare with a reference SRT.
+- **Subtitle files**: SRT files next to the film are tracks, Add file... brings them from anywhere, old
+  encodings are converted by themselves, and Convert to UTF-8... saves a UTF-8 copy.
+- **Audio**: a surround check turns a fake 5.1 into stereo, and an optional second audio track.
+- **GPU decode** per codec where the test found it faster, and Auto encodes side by side.
+- **Sync**: sources with missing frames are filled to a steady frame rate, and audio that starts before
+  or after the picture keeps that offset.
+- **A live line** with the main stage, the subtitle reading and the audio side by side.
+- **Updates** no longer copy the AI OCR folder [1.4 GB] into _update_backup.
+
+## 1.2.0-rc13
+
+- **New layout: every group of settings has its own page.** Files, Video, Denoise and grain, Audio,
+  Subtitles, Output, Advanced, Encoding and App settings are tabs across the top. Files is the queue at
+  full width with the source details under it; the settings pages use the whole window instead of a
+  400-pixel column, and every page scrolls, so nothing is cut off [the Subtitles buttons were].
+- **The file list beside every settings page**: it shows which files the page changes, and picking files
+  there picks them in the queue too [Ctrl or Shift for several], so there is no going back to Files.
+- **App defaults on the pages**: Video [default profile, GPU decode, encodes side by side, crop, preview
+  scores], Denoise and grain [GPU device], Audio [language and audio defaults], Subtitles [AI OCR] and
+  Output [folder, name, existing files]. They are the same settings as App settings and read the same
+  file, so both always agree; on the pages they are saved at once.
+- **Settings is now the App settings tab** [Save keeps the changes, Undo changes puts them back]. Setup
+  and updates stays a window.
+- **Advanced** holds the encoder options, the source details and the engine command.
+- **The window moves when dragged from any empty spot**, not only the title bar.
+- **OCR without the AI reads more:** a piece of a line that no word covers [a word Windows OCR left out]
+  is cut out and read on its own and put back in its place ["We're looking...", "Hey, hey."]; a row or
+  piece that gives nothing is tried again with hard edges and with thicker strokes ["No! No!"].
+- **More OCR fixes, from a whole film:** a dialogue dash read as _ or a long dash; "Corne", "sorne",
+  "carne" [the usual slips like rn for m now win over rarer ones]; "VVe"; mixed case ["EXCUSe", "YOU're",
+  "It'S"]; "NO, we're not" and "OH, God!" in normal lines [abbreviations stay]; "I'l"; a full stop read as
+  "-"; a lower-case word after a full stop.
+- **The track teaches the fixes:** names it capitalises again and again ["Sully", "Nate"] are fixed where
+  they were read in lower case, split ["N ate!"] or one letter off ["Sanm"]; small words it writes in
+  lower case almost always lose a capital read by mistake ["back Of the room"].
+- **The AI may fix the words our read could not:** where every word it changes was junk to us [not in
+  the dictionary, not a name of the film, no digits] and every word it puts there is real, its read is
+  used ["Qtlloe" -> "Chloe", "nr ns" -> "urns", "shall g." -> "Shall we?"]; it also settles a usual OCR
+  slip between two real words ["carne" -> "came"] and puts back a lost full stop. Words our read and the
+  dictionary agree on stay protected.
+- From the whole-film test: "Captain Elcano" keeps its capital [a title before a name], a new sentence
+  after "--" too; "the victor" is not the name Victor; a name with an s added ["Moncadas"] stays; "VVe";
+  "Y our"; "sir" in lower case unless a name follows.
+- From the second whole-film test: two-letter abbreviations the dictionary knows ["nr", "ns"] count as
+  unreadable, so the AI can fix them ["urns"]; names with 's ["sully's"]; a second line that carries on
+  the first is not a new sentence ["a sketch here / Of a pine tree"]; a lone "NO!" or "GO!" in a track
+  that writes "No!" normally; "oh" opening a line.
+- **AI OCR scales to the PC and runs alongside:** its reads go out while Windows OCR goes on, several at
+  once on big graphics cards [19 GB+: 8 at once, 15 GB+: 6, 12 GB+: 4, 6-12 GB: 2, every line; reading
+  every line, the pictures go out ahead of Windows OCR so the card always has the next one]; 3-6 GB cards and PCs without one
+  [16 GB RAM, on the CPU] send only the lines our read is unsure of; smaller PCs use Windows OCR and the
+  fixes only. The test header says which.
+- **Both reads side by side:** Test OCR shows what Windows OCR read, the fixed read without the AI and
+  the read with the AI [when it is downloaded] in one table. Read to SRT now offers the same table for
+  every line of the track when it is done.
+- Buttons lost their bottom line at UI sizes other than 100% [pixel rounding under the scaled layout,
+  now off when scaled]; a little more room under the button rows.
+- Long file names end in "..." in the file list and the queue; hovering shows the full path. The two
+  cards on a page are the same height, and the Settings button is gone [the App settings tab replaces it].
+- **Italics are read stood upright.** Each row's slant is measured; a slanted row is straightened and
+  read again, and the better read [real words, ink covered] stays. Italic letters were behind most of the
+  misses in the third whole-film test ["1/1/e're", "Qtlloe", "Yunm", "FatheE", lost full stops]. The AI
+  gets the straightened picture too.
+- **Punctuation from the ink:** small ink no word covers is read as . , : ; ! ? ... or quotes from its
+  shape and place on the line ["seems pissed" -> "seems pissed.", "kid Don't" -> "kid: Don't"]; the last
+  mark of a word is checked against the ink [a full stop read as a comma]; a dot inside a number is put
+  back ["22" -> "2.2"].
+- **A narrow letter left out** [a lone "I", the first letter of a line] is read together with the word
+  beside it, which OCR reads far better than one letter alone ["really do." -> "I really do."].
+- **Words the dictionary does not know are read again on their own**, bigger and upright, and the new
+  read is kept when it is a real word close in shape.
+- **More fixes from the third whole-film test:** an italic W read as 1/1/ or l/l/; ' ' for an opening
+  quote and L' for a closing one [quotes pair up like brackets]; nm for m ["thenm", "Bubble Yunm"]; "n-I"
+  for m ["then-I"]; I for l ["Iow"]; Q for a question mark ["SOQ"]; a letter and a full stop read as one
+  capital ["FatheE"]; a with a ring for a with an accent ["Sebastiån" -> "Sebastián", outside the
+  languages that have it]; fi for n with a tilde ["Pifia colada"]; "- GO!" beside a normal line.
+- **The film's own words:** a real but rare word one shape slip from a word the film uses often is
+  swapped ["We carne here" -> "We came here"]; a name the film mostly writes at the start of lines
+  ["Chloe"] is learned, and an unknown word a few shapes off it is fixed ["Qtlloe?" -> "Chloe?"]; a line
+  the film says twice gets the full stop it has the other time.
+- **The AI check, toward every line:** the AI may add a word only where the ink shows something nobody
+  read ["least?" -> "At least?"]; it may set the punctuation where ours saw ink it could not read; digits
+  read for letters count as an OCR slip ["100k" -> "look"]; and where our two reads [plain and
+  straightened] disagree, the one the AI agrees with wins.
+- **From the fourth whole-film test** [plain OCR about 43 wrong lines down to 26, with the AI 7]: a
+  line the film says twice only gets the other one's full stop on the last line of a subtitle ["You know
+  what / Magellan..." stays]; a name is matched only through look-alike letters, not a letter added or
+  dropped ["the Moncadas" stays]; a word read again may change only look-alike letters ["Aye" no longer
+  becomes "Rye", "Yunm" not "Yuma"]; a comma becomes a full stop only at the end of a line ["Hey, guys"
+  stays]; words in capitals are checked in lower case, as the Windows dictionary passes any word in
+  capitals ["SOQ" -> "So?"]; an italic I read as / ["I like you. / really do."]; a row every usual way
+  reads as nothing is tried bigger, smaller and thicker, and last with a helper word drawn in front of it
+  ["No! No!", "Go!" were left out].
+- **Refresh on the Subtitles page:** looks again for subtitle files next to the films in the queue, so a
+  file deleted or added in the folder shows without closing the app. A kept file that is gone gives its
+  place to the other read of the same track or back to the picture track it was read from. The selected
+  film is looked at again whenever it is picked, and every film just before it is sent to the encode.
+- **AI and non-AI reads have their own files:** Read to SRT now saves Film.eng.ocr.srt [Windows OCR and
+  the fixes] or Film.eng.ai.srt [with the AI too; named for what really ran], with .sdh and .forced after
+  them, so both can sit side by side. The list shows them as [file, OCR] and [file, OCR + AI]; a new read
+  takes the place of the other one in the kept tracks, and by default only one of them is kept.
+- **Text subtitles in the film are titled with the language only** ["English", "Romanian"], whether read
+  by OCR or taken from a file; SDH and forced are the track's flags [hearing impaired, forced] instead of
+  words in the title. Picture tracks kept as they are keep the disc's names.
+- **Compare with a reference SRT** [Test OCR and Read to SRT now tables]: pick an SRT you trust for the
+  same film; each line is matched by time and the window shows how many lines each column got wrong [as
+  read, fixed without AI, with AI], the word and letter error rates, and the reference beside the lines.
+  A reference line that repeats the one before it straight away [the disc shows it twice, our read once]
+  is not counted as missed.
+- **From the SDH whole-film test** [against a reference checked on the disc: about 147 wrong lines out of
+  1,603 without the AI, 93 with it]:
+  - a speaker or sound at the start of a line starts a sentence ["[Nate] what?" -> "[Nate] What?",
+    "[sighs] come on" -> "[sighs] Come on"], and calls like "Hey" or "Hello" are never learned as names
+    ["Hey, Hey" -> "Hey, hey", the song "Hello Hello Hello" no longer capitalises every "hello"];
+  - the ] of a speaker read as a letter or a mark is put back ["[Natel Um", "[man! Sure", "[Nate1 yeah",
+    "[man 11 Get out"], an end letter inside a sound is its bracket ["[bell tollsl" -> "[bell tolls]"],
+    a mark or a lone letter before the bracket goes ["[panting!]", "[exhales I]"], "I groans!" is
+    "[groans]", and (sounds) take the track's [ ] style;
+  - **music notes:** a note at the start or end of a line is found from its shape [a solid head, a
+    straight stem], whether OCR read it as "S", "9", "90", "uz" or nothing at all; the AI's read keeps them;
+  - **an exclamation mark where the disc has a full stop** ["Hey!" for "Hey."] is checked against the ink:
+    a real ! has its stroke over the dot, a full stop alone makes it "." [about 25 lines];
+  - "wow." and other words whose capital looks like the small letter get it back at the start of a sentence;
+    an l read as I inside a name ["ChIoe", "GoIdie"]; "de Ia Isla"; a word said twice ["No! Ng!"]; "GOI.";
+    "1--2" ["I--?"]; "I--dey" ["Hey"]; "Hal" and "Awn" ["Ha!", "Aw."]; "SOQ" with a zero; "All, shit!";
+    a broken-off word started again ["Fifty-fit--?" -> "Fifty-fif--?"]; a missing closing quote; "PA"
+    inside a [sound] stays in capitals; a decimal point before a comma ["22," -> "2.2,"];
+  - two reads with different words are no longer decided by punctuation ["Rye." over "Aye"];
+  - where the AI's read is used, our dialogue dash and our "--" at the end of a line stay.
+- **From the second SDH run** [with the AI 39 wrong lines out of 1,603, down from 93; plain OCR 81]: the
+  exclamation-mark check now looks for an upright stroke above the final dot ["Hey." beside a y or a t was
+  missed]; "[man 1]" keeps its 1; no closing quote after a comma; a dialogue line that carries on the
+  subtitle before keeps its small letter; "[Nate1", "S0Q", "No! Ng!" and "GOI." are fixed [the Windows
+  dictionary passes any word with a digit in it, and short abbreviations].
+- **The grain removed now moves per scene.** The share chosen under GRAIN REMOVED [80% in RAZ Triangle] is
+  the middle, and the new PER SCENE choice lets each scene move up to 5 or 10 points from it [off keeps one
+  share for the whole film]. What moves it is what the plan measures: a scene's grain against the film's
+  typical grain [grainier scenes lose more, cleaner ones keep more of their real texture], its brightness
+  [dark scenes keep more, since heavy denoising in shadows blotches and real grain hides banding] and how
+  fast it is cut [fast scenes lose a little more]. Neighbouring scenes stay within 4 points of each other,
+  and the grain put back still matches what was removed. With +/-10 the shares run from about 70% [a clean,
+  dark scene] to about 88% [a grainy, fast one]. The scan now also reads each frame's brightness; an older
+  scan works without it until it is scanned again. The log gives the spread, and plan_shares.txt has every
+  scene's share. Existing measured plans are analysed once more [the scan is reused].
+- **The grain put back always matches the level that runs.** The plan used to even out one-scene flicker
+  of a denoise level after working out the grain for it, so in those scenes the grain put back came from a
+  level that never ran. Now the levels are evened out first and the grain follows. With PER SCENE on, the
+  spike taming starts at 1.5 octaves instead of 1 [a grainy scene already loses more of its own grain, so
+  it would end up flatter than the film]. The dark-tone correction [less grain put back in shadows, by what
+  the low-light protection keeps] follows each scene's own leftover grain instead of the film's
+  [plan_shares.txt now also has that figure]. Plans are analysed once more [the scan is reused].
+- **OCR Test window: a "What changed it" column** lists which step changed which words ["word fixes:
+  Natel->Nate]", "speaker tags: ...", "film names and case: ..."], so a wrong fix can be traced to its rule.
+  The Windows dictionary check now treats any word with a digit as unknown in one place [ordinals and
+  decades like "1st" and "80s" stay words], instead of each rule checking for it.
+- **Settings:** the denoise and grain list settings [protection, skin, low light, removal, per scene,
+  temporal radius, search area, grain shape, colour grain, scene keyframes, per-scene CRF, OCR mode] are
+  defined once, with their values and defaults; profile reading and saving, the settings check, new queue
+  items, the saved queue, the job file and the engine all read that one list. A hand-edited profile value in
+  another case ["Fine"] is read as the list's own ["fine"].
+- **The live line under the engine output shows several things at once.** The subtitle reading in the
+  background no longer overwrites the scene scan or the encode progress [and the other way round]: the main
+  stage stays on the left, background work like "Track 1: 300 of 1008" sits beside it, and each part goes
+  away when its task finishes. Background work keeps its place until it ends [it went after a minute
+  without news, so a long OCR track looked replaced by the scene scan]; the subtitle tracks report every 20
+  subtitles, then the AI reads and "fixing the text"; the audio shows beside them too ["Audio: loudness
+  40%", "Audio: encoding 63%", "Audio 2" for the second track], read from its progress files.
+- **Sources with missing frames stay in sync.** Some WEB-DLs miss frames: their timestamps jump [1.5 s at
+  10:49 and 16 smaller jumps, 4.5 s in all, in one film], and players simply hold the picture there. The
+  encode counted frames one after another, so after each jump the picture ran ahead of the sound and the
+  subtitles. L-SMASH Works did not fill those gaps even with a set frame rate, so the script now reads them
+  from its index and fills them by repeating the frame before [a frame that shares a time with another is
+  dropped]; the plan, the chunks and the grain tables all use the filled timing. Read once and cached; the
+  log says how many frames were added.
+- **Audio in sync when the source's picture and sound start at different times.** Where the video and
+  each audio track start in the source is read once. The mux keeps that distance [every input of a mux
+  starts at 0, so a track 0.3 s behind the picture lost its delay], and the preview reel and the probe clips
+  cut their audio at the source time of each first frame [before, a source whose picture starts after its
+  audio gave a reel with the sound early]. Reel clips are a whole number of frames with audio exactly as
+  long. The log says when there is such an offset.
+- **The grain table check works around a failing test encode.** When SVT-AV1 made no file with the film's
+  grain shape, the plain table is measured and scaled the way the shaped table is built, then a run with
+  fewer options; the test clip has even sizes. If every try fails, the line shows SVT-AV1's own error
+  [before, its long banner filled the space and the reason was cut off].
+- **Subtitle files in old encodings are converted by themselves.** A .srt next to the film in Windows-1250,
+  ISO-8859-2/16, Windows-1251 or another code page, in UTF-16, or one already broken once and saved as UTF-8
+  ["ºi", "þara", "sã"], goes into the film as proper UTF-8; Romanian s and t with a cedilla become the
+  letters with a comma below. The encoding is found from the language and from how the letters read, so a
+  file with no language in its name works too. The file next to the film is left as it is; the list shows
+  what will be done ["[file, Windows-1250 -> UTF-8, s/t with a comma]"] and the log says it again. A
+  reference SRT for the OCR compare is read the same way.
+- **Add file... on the Subtitles page.** Any .srt from any folder [a download, a fan translation] can be
+  added to the selected film, several at once. Its language, SDH and forced are guessed from the file name
+  [ro, rum, romanian, eng, english, sdh, forced, ...] and, when the name says nothing, from the text
+  [Romanian letters and common words of several languages; many [sounds] mark it SDH]. A small window shows
+  the guess to confirm or change. The file is copied next to the film as Film.rum.srt [.sdh / .forced; .2
+  when that name is already another file], kept at the end of the track list and muxed in the encode, with
+  the encoding conversion above. The original is not touched.
+- **Convert to UTF-8... on the Subtitles page.** Saves a UTF-8 copy of a subtitle file in an old encoding
+  next to the film [Film.rum.utf8.srt, with a byte order mark so TVs and old players see it as UTF-8],
+  for using it outside RazAV1. It converts the file selected in the list, or asks for files [several at
+  once, from any folder]. The original stays; a file already in proper UTF-8 is left alone.
+- **The live line's side parts use the same grey as the main stage** [they were dimmed].
+
+## 1.2.0-rc12
+
+rc11 plus fixes from its first test:
+
+- **Test OCR side by side**: time, what Windows OCR read, what goes in the SRT after the fixes, and a note;
+  changed or marked lines in yellow, with a switch to show only those.
+- Words read in two pieces are joined ["He y." -> "Hey."], and at the start of a sentence a capitalised
+  word is fixed too when it becomes an ordinary word ["Heyn" -> "Hey!", "Conne" -> "Come"]; names
+  elsewhere stay as they are.
+- **AI OCR check, from its first test:** the AI gives a two-line subtitle as one line, so almost every
+  line was refused for "other lines"; its words are now split where ours break before the check. Where
+  only punctuation or capitals differ, ours stays [the dictionary's "Hey!" over the AI's "Hey."]. A word
+  Windows OCR left out ["We're looking for..."] is accepted when the picture's ink is wider than our
+  letters, measured on the track's own cleanly read subtitles.
+- Setup > AI OCR found no llama.cpp build: its newest builds are marked as pre-releases. It now takes the
+  newest release that has the Windows Vulkan build.
+
+## 1.2.0-rc11
+
+- **Read to SRT now** [Subtitles page]: reads the whole selected picture track before the encode and saves
+  it next to the film, named like the disc track: Film.eng.srt, Film.eng.sdh.srt, Film.rum.forced.srt. The
+  file shows up in the subtitle list like any other track [English, English SDH, Romanian...], so it can be
+  moved up or down and made the default; with Image subtitles on text only it takes the picture track's
+  place [and its default]. Open it and fix it before the encode if you want. Press again to stop.
+- **SRT files next to the film are tracks.** Any Film.<language>[.sdh][.forced].srt is listed, kept with
+  the others and muxed in the chosen order with its language and title. A picture track that has its own
+  file is not read again during the encode; picture tracks without one are read during the encode as in
+  rc10. Text tracks read during the encode keep the disc's track name [no "[OCR]" added].
+- **Dictionary fixes** with the spell checker built into Windows [no download]: an exclamation mark read
+  as l, n or I at the end of a word ["crapl" -> "crap!", "shitn" -> "shit!"], single mixed-up letters
+  [rn/m, cl/d, l/I...] when exactly one swap makes a real word, and words still not in the dictionary
+  count as unsure [names with capitals are left alone].
+- **Brackets in pairs** for SDH tracks: a [ read as C, (, { or l ["C engine revs]" -> "[engine revs]"], a ]
+  read as J, l or ), a missing bracket, or a mixed ( ... ] pair [the track's own style wins].
+- **Missed text read again.** Each subtitle is checked row by row: where the ink has no word over it [the
+  start of a line left out, or nothing read], that row is read again on its own, 3x larger.
+- **AI OCR** [optional, Setup > AI OCR, 1.4 GB]: GLM-OCR [Z.ai, MIT] on the GPU through llama.cpp's Vulkan
+  build [AMD, NVIDIA, Intel] reads every subtitle a second time. Its text is used only when a check
+  agrees: the same lines, no accent lost, mostly the same letters, no new word unless the ink shows one
+  was left out, and a length that fits the picture. Otherwise our read stays and the line is marked [?].
+  The test window shows each line where the AI was used or not, and why.
+
+## 1.2.0-rc10
+
+- **Blu-ray subtitles to text [OCR], on by default.** Picture subtitles [PGS] are read to SRT with the OCR
+  built into Windows while the film encodes, so it costs no time. Each picture is cleaned before reading:
+  the text colour and the outline are split by brightness, the text becomes black on white, 2x larger.
+  Common OCR slips are fixed [| and l for I in English, cedilla s/t to comma-below s/t in Romanian], and
+  lines with odd characters are counted as unsure in the log. Subtitles > Image subtitles: text only
+  [default], text and the pictures, or the pictures as they are. The track keeps its language, title
+  [+ "[OCR]"], default and forced flags. A track whose language Windows cannot read stays a picture, and
+  so does everything if the mux with the text fails.
+- **Test OCR on this track.** Subtitles page: select a picture track and press the button to see the
+  first subtitles as text, with their times, before the encode.
+- **Surround check.** With Channels on Auto, a 5.1 track [7.1 first folded to 5.1] is checked first
+  in a quick low-rate pass [seconds for a film]: in 1-second steps, how often the surrounds carry sound of their own [not a
+  copy of the fronts] and how often they have loud bursts. A 5.1 with almost silent or copied surrounds
+  becomes stereo [smaller, nothing lost]; any real use of the surrounds keeps 5.1. The log says why.
+  Keep and Stereo work as before.
+
+## 1.2.0-rc9
+
+- **GPU decode never stops a film.** A source the GPU cannot decode [Tears of Steel: lossless H.264, which
+  GPUs do not decode] stopped with "the GPU driver doesn't support this hardware decoding". Now the CPU
+  decodes it and the header says so. A test result from rc7 [one pass for both codecs] no longer turns
+  GPU decode on: press Test GPU decode again.
+- **Colour grain at most 60%** of the brightness grain [90% before]; colour noise shows more than
+  brightness grain.
+- **Texture check down to 0.5x** [0.65x before], for clean digital films full of texture.
+- When the grain tables cannot be measured, the calibration line says why.
+
+## 1.2.0-rc8
+
+- **Estimates closer.** The sample chunks are now about every 7th [3 to 16] over the whole film, end credits
+  included: rc7 left out the last 10%, so the credits counted like a busy scene [Resident Evil: 2.12 GB
+  estimated, 1.72 GB real]. Every chunk still to do counts with the three sample chunks nearest to it,
+  instead of the single nearest finished chunk. The time starts from the frames really done [running
+  chunks too] over the last minutes; rc7 counted finished chunks only [62 fps estimated, 74 real].
+- **Movie or TV episode.** Shorter than 70 minutes no longer makes a TV episode by itself [a 12-minute short
+  film was taken for one]: it needs an episode name [S01E07, 1x07, Episode 7, E07], a season folder or
+  other big videos in the same folder.
+- **GPU decode per codec**, with a switch: Settings > Decode the source on the GPU: Auto, On or Off.
+  Test GPU decode now gives a result for H.264 and HEVC separately [longer clips, each timed twice]. Auto
+  uses the GPU where it is at least 0.7x as fast and a third lighter on the CPU [on a 12900F with an
+  RX 7900 XT: HEVC yes, H.264 no, the CPU decodes H.264 about 3x faster]; On uses it wherever it works.
+  The header says which decodes each film.
+- **Default tracks.** The video and the main audio are always marked as default in the MKV; without a
+  second audio track ffmpeg left the flag off, so MKVToolNix and some players saw no default track.
+
+## 1.2.0-rc7
+
+- **No more probes before the encode** [with VapourSynth]. The encode starts right after the plan with
+  about every 10th chunk, spread over the film [3 to 12 of them]. When those are done, a few minutes in,
+  the preview reel [the first 15 s of each, with audio], the size and time estimate and the quality score
+  come from them, and the encode simply goes on with the rest. Nothing is encoded twice.
+- **The question no longer stops the encode.** Preview ready: Skip file stops the film and deletes its
+  chunks, Wait holds the chunks not started yet [the running ones finish], Encode or no answer goes on.
+  Without VapourSynth the probes and the old pause stay.
+- **Estimates from real chunks.** Size: every chunk still to do counts like the nearest finished one, so
+  the estimate starts from the samples and gets closer with every chunk [the window shows how many it is
+  from]. Time: the frames still to do at the speed of the last three minutes. The finished file's lines
+  show the estimate made after the samples next to the real size and time.
+- **Auto encodes side by side** adds one more encode while the CPU stays under 90%, the GPU under 92% and
+  there is memory to spare [about 1.5 GB per encode up to 1080p, 4 GB above], then checks the next minute:
+  not at least 4% faster, and it goes back and stays there for that film. Little free memory takes one
+  away. What limits the speed [the CPU or the GPU denoise] goes into the log when it changes. A set number
+  in Settings stays fixed; CPU mode low never adds.
+- **Decode the source on the GPU** [Settings > Test GPU decode, then Decode the source on the GPU: Auto or
+  Off]. The test decodes two short clips [H.264 1080p, HEVC 10-bit 4K] with L-SMASH Works both ways,
+  checks the pictures are the same and that the CPU work drops by a third or more. Only then do the
+  encodes use it [prefer_hw=3: NVIDIA, Intel, then D3D11VA, D3D12VA, Vulkan in newer builds].
+- **Grain measurement, four improvements** [measured plans; films are measured again once]:
+  - Texture check: the grain level is also read from frame differences of the untouched source, which
+    have no texture in them. When that differs from the strength ladder, the split between grain and
+    picture follows it [0.65x to 1.4x], so fine texture is no longer taken for grain and denoised away.
+  - Strength per scene: every measured chunk has its own curve [8 chunks now, 6 before]. When grainier
+    chunks clearly need more or less strength per unit of grain, each scene follows that trend.
+  - Grain by brightness: the film's grain from shadows to highlights is measured and the grain tables
+    follow it [against the mid tones, 0.4x to 2x], instead of the photon model's own balance.
+  - **Colour grain** [Grain tab, new: Like the film or Off]: the film's grain in the colour planes is
+    measured and put back in proportion, as AV1 colour grain. Off when the chroma denoise is off.
+- **av-denoise is gone** [rc6]. KNLMeansCL stays the denoiser; a profile or queue that says av-denoise
+  gets KNLMeansCL. A copy installed in the portable VapourSynth does no harm.
+- Plans from rc6 and older are analysed again once [the scene scan is reused]. An edited plan has to be
+  edited again.
+
+## 1.2.0-rc6
+
+- **av-denoise, a second GPU denoiser** [Grain tab: Denoiser > av-denoise; KNLMeansCL stays the default].
+  It is av-denoise's NLMeans-HQ through VapourSynth: it follows motion and measures each scene's noise
+  itself, luma and colour in one go, at 12-bit. Everything around it stays: the grain plan [still measured
+  with KNLMeansCL], the grain put back, and the detail, skin and low-light protections. How hard it goes
+  follows Grain removed [80% = 1.0, 95% = 1.23] times the GPU strength. Its preset [veryfast to veryslow,
+  default fast] is in the GPU denoise section.
+- **Settings > Install av-denoise**: downloads it from PyPI into the portable VapourSynth and tests it on
+  the GPU [Vulkan]. Setting up VapourSynth again puts it in again. A file set to av-denoise without it
+  installed gets a warning in the list and stops with the reason.
+- **Test denoise speed** also measures av-denoise fast and base when it is installed, and uses a moving
+  test picture instead of a flat one.
+- **Per-scene CRF** is labelled a test: it stays in, off by default, to be improved after 1.2.0.
+
+
+- **Per-scene CRF finishes**: after scoring, it stopped with "Cannot index into a null array". A loop
+  variable had the same name as the settings it was working from [PowerShell ignores the case of names],
+  so the settings were overwritten. All engine code was checked for the same kind of name clash.
+- **Per-scene CRF trial about twice as fast**: 4 s samples instead of 8 s, and VMAF on every 3rd frame
+  instead of every 2nd. rc4 took 11 minutes on a 54-minute episode [5 for the trial encodes, 6 for the
+  scoring].
+- Copy diagnostics shows names with letters like ō correctly [the engine output was read as ANSI].
+
+
+- **Less GPU work per frame.** The protected areas [edges, skin, dim areas] get a mix of the source and
+  the full denoise [55% of the denoise] instead of a second, lighter KNLMeansCL pass. The same idea, about
+  40% less GPU work: rc3 showed the GPU at 100% holding the chunk encodes back. The dark-tone grain
+  correction follows the mix.
+- **Test denoise speed** [Settings, next to Find the fastest GPU]: frames per second the GPU denoise can
+  feed the encoder with as many encodes at once as set, for the 1.1.1 denoise, the 1.2 one, and the 1.2
+  one with smaller patches [s=3, a test only]. The encode cannot be faster than this number.
+- **Per-scene CRF works**: rc3's trial gave the sample list to VapourSynth as a bare file name, which
+  vspipe looks for in the script's own folder, so every chunk kept the profile's CRF. VapourSynth's
+  messages of the trial are kept in its own file now.
+- **Probe lines** are written when each probe is finished, with its time and how many are done [side by
+  side they all looked finished at once].
+- **Window**: tooltips wrap into a few lines instead of one long one; check box texts and headings wrap
+  instead of being cut off; a list's chosen text that does not fit ends in an ellipsis; the Settings rows
+  move to a second line when they do not fit [the Settings window is a little wider].
+
+
+The speed and quality release of the 1.2.0 plan.
+
+- **Encodes side by side.** The film is cut into chunks of about a minute at scene cuts [the starts of the
+  grain plan's segments] and several chunks are encoded at once, each its own VapourSynth and SVT-AV1 with
+  its slice of the timed grain table; the chunks are joined into one stream before the mux. Settings >
+  Extras > Encodes side by side: Auto picks 2 on 8 threads, 3 on 16, 4 on 24, 6 above [one fewer in CPU
+  mode low]; 1 encodes in one piece as before. Every encode gets a smaller --lp so they share the CPU.
+  Needs VapourSynth; denoiser None and anime are cut through VapourSynth too.
+- **Resume per chunk.** A stopped or crashed encode keeps every finished chunk: start the file again and
+  only the missing chunks are encoded. A chunk is kept only when everything that shapes it is unchanged.
+- **Per-scene CRF** [Video tab: Off, Smaller, Balanced, Better]. An 8 s sample of every chunk is encoded
+  fast [preset 10] at the profile's CRF -3 and +3 and scored with VMAF against the denoised picture; each
+  chunk gets the CRF that brings it to the film's typical quality [Balanced], a little below [Smaller] or
+  above [Better], within the profile's CRF +-3. Chunks that band at the higher CRF [CAMBI 5 or more] never
+  go above the profile's CRF. The probes use their chunk's CRF, so the estimate and the preview reel match.
+  The CRFs are saved with the chunks and used again on a second run.
+- **Probes side by side** with the chunks, so the probe step is faster and its speed predicts the encode.
+- **Crop scan**: 80 clips per hour instead of 40, up to eight at a time; a shape must be seen in about 2%
+  of the clips to count, so more clips do not let a few odd ones widen the crop.
+- The progress line, the window's statistics and the window title follow all chunks together.
+
+
+- The probe and scoring steps show their progress in the window again [the PowerShell engine of rc1 hid it].
+- Adaptive encodes are named `..._Adaptive.mkv` instead of `..._ISO400-Adaptive.mkv`.
+
+## 1.2.0-rc1
+
+The foundation of 1.2.0: the same encodes as 1.1.1, on a program that is easier to build on. Nothing in
+the picture or the audio changes.
+
+- The engine moved from the batch file to PowerShell [lib\engine.ps1]. It reads the same job files and
+  writes the same progress, results, logs and resume files, so the window, History and resume work as
+  before. master_encode.bat only forwards a job to it. This is what chunked encoding, per-scene CRF and
+  the target quality of the next releases build on.
+- The program is split into files: av1_helper.ps1 starts it, lib\core.ps1 holds the shared code and
+  helper tools, lib\engine.ps1 the encode, lib\setup.ps1 setup and updates, lib\gui.ps1 the window.
+  The engine and the helper tools no longer load the window's code.
+- The settings that are a choice from a list [audio format, channels, loudness, dialogue, second track,
+  crop, existing output] are defined once, with their default, for the window and the engine.
+- One version line per plan [plan_version.txt] replaces the three checks for older plans. A plan from
+  1.1.1 is kept when it is still valid.
+- The crop scan reads four clips at a time.
+- Command lines quote folders that end with a backslash correctly.
+- File names with an exclamation mark, & or brackets work [the batch engine could not take them].
+
 ## 1.1.1
 
 The grain, audio and speed release: the grain put back now looks like the film's own, dark scenes keep

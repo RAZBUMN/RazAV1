@@ -1,6 +1,6 @@
 @echo off
 setlocal enabledelayedexpansion
-REM RazAV1 setup helper, started by the window: setup.cmd ffmpeg ^| vs ^| svt
+REM RazAV1 setup helper, started by the window: setup.cmd ffmpeg ^| vs ^| svt ^| ai
 REM Downloads with curl.exe and unpacks with tar.exe, both built into Windows. PowerShell is not used here.
 REM The window passes the download links in AV1_* variables. Results go to logs\setup_result.txt and logs\setup.log.
 
@@ -37,8 +37,77 @@ md "%WORK%" >nul 2>&1
 if /i "%~1"=="ffmpeg" goto :do_ffmpeg
 if /i "%~1"=="vs" goto :do_vs
 if /i "%~1"=="svt" goto :do_svt
+if /i "%~1"=="ai" goto :do_ai
 set "FAILMSG=Unknown setup step: %~1"
 goto :fail
+
+
+REM ==================================================================
+REM rc11: AI OCR [optional]: GLM-OCR Q8 [ggml-org on Hugging Face, MIT] + llama.cpp [Vulkan, MIT]
+REM into ai\models and ai\llama. Model files already there are kept.
+REM ==================================================================
+:do_ai
+if not defined AV1_AI_URL (
+    set "FAILMSG=No llama.cpp download link was given."
+    goto :fail
+)
+set "AID=%HERE%ai"
+if not exist "%AID%\models" md "%AID%\models"
+set "HF=https://huggingface.co/ggml-org/GLM-OCR-GGUF/resolve/main"
+set "MF=%AID%\models\GLM-OCR-Q8_0.gguf"
+set "PF=%AID%\models\mmproj-GLM-OCR-Q8_0.gguf"
+set "HAVEM="
+if exist "%MF%" for %%z in ("%MF%") do if %%~zz GEQ 950000000 set "HAVEM=1"
+if defined HAVEM (
+    call :log "GLM-OCR model: already there."
+    goto :ai_proj
+)
+call :get "%HF%/GLM-OCR-Q8_0.gguf" "%WORK%\GLM-OCR-Q8_0.gguf" "GLM-OCR model [950 MB]"
+if errorlevel 1 (
+    set "FAILMSG=The GLM-OCR model download failed."
+    goto :fail
+)
+move /y "%WORK%\GLM-OCR-Q8_0.gguf" "%MF%" >nul
+:ai_proj
+set "HAVEP="
+if exist "%PF%" for %%z in ("%PF%") do if %%~zz GEQ 480000000 set "HAVEP=1"
+if defined HAVEP (
+    call :log "GLM-OCR picture part: already there."
+    goto :ai_llama
+)
+call :get "%HF%/mmproj-GLM-OCR-Q8_0.gguf" "%WORK%\mmproj-GLM-OCR-Q8_0.gguf" "GLM-OCR picture part [484 MB]"
+if errorlevel 1 (
+    set "FAILMSG=The GLM-OCR picture part download failed."
+    goto :fail
+)
+move /y "%WORK%\mmproj-GLM-OCR-Q8_0.gguf" "%PF%" >nul
+:ai_llama
+call :get "%AV1_AI_URL%" "%WORK%\llama.zip" "llama.cpp %AV1_AI_TAG% [Vulkan]"
+if errorlevel 1 (
+    set "FAILMSG=The llama.cpp download failed."
+    goto :fail
+)
+call :unpack "%WORK%\llama.zip" "%WORK%\llama"
+if errorlevel 1 (
+    set "FAILMSG=Unpacking llama.cpp failed."
+    goto :fail
+)
+set "NLS="
+for /r "%WORK%\llama" %%f in (llama-server.exe) do if exist "%%f" set "NLS=%%~dpf"
+if not defined NLS (
+    set "FAILMSG=The llama.cpp download has no llama-server.exe."
+    goto :fail
+)
+"%NLS%llama-server.exe" --version >nul 2>&1
+if errorlevel 1 call :log "Warning: llama-server --version did not answer; the first OCR will tell if it runs."
+if exist "%AID%\llama" rd /s /q "%AID%\llama"
+xcopy /e /i /q /y "%NLS%." "%AID%\llama\" >nul
+if not exist "%AID%\llama\llama-server.exe" (
+    set "FAILMSG=Could not copy llama.cpp into ai\llama. Is an OCR still running?"
+    goto :fail
+)
+set "OKMSG=AI OCR installed in ai: GLM-OCR Q8 and llama.cpp %AV1_AI_TAG% [Vulkan]."
+goto :ok
 
 
 REM ==================================================================
