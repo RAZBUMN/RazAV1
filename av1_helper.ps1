@@ -143,14 +143,22 @@ param(
     [string]$OcrTracks = '',
     [string]$OcrDir = '',
     [int]$OcrTest = 0,
-    [int]$OcrAi = 0
+    [int]$OcrAi = 0,
+    # 1.2.1-rc6: 1 = use the OCR fixes learned from earlier reads against reference SRTs
+    [int]$OcrFixes = 0,
+    # 1.2.1-rc10: 1 = use the word base built from SRT files
+    [int]$OcrWords = 0,
+    # 1.2.1-rc13: 1 = the accents read from the picture; Tesseract and the heavier AI for the subtitles in doubt
+    [int]$OcrInk = 1,
+    [int]$OcrTess = 0,
+    [int]$OcrHeavy = 0
 )
 
 $ErrorActionPreference = 'Stop'
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
 
 # The version, shown in the window and the logs and compared with the newest GitHub release
-$AppVersion = '1.2.0'
+$AppVersion = '1.2.1'
 # The GitHub repository of this app, as owner/name. When set, the window checks it once a day for a newer release.
 $AppRepo = 'RAZBUMN/RazAV1'
 $AppRoot = $PSScriptRoot

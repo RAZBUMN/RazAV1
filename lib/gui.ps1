@@ -807,36 +807,57 @@ $GuiXaml = @'
         <Border x:Name="bdRailSubs" Grid.Column="0" Style="{StaticResource Card}" Padding="8"/>
         <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <WrapPanel Margin="0,0,0,8">
-            <Border x:Name="pgSubsBody" Style="{StaticResource Card}" MaxWidth="790" Margin="0,0,10,10" VerticalAlignment="Stretch">
+            <Border x:Name="pgSubsBody" Style="{StaticResource Card}" Width="620" Margin="0,0,10,10" VerticalAlignment="Stretch">
               <StackPanel>
                 <TextBlock Style="{StaticResource Head}" Text="SUBTITLES  [kept tracks go into the file in this order; fonts come along]" Margin="0,0,0,4"/>
-                <ListBox x:Name="lbSubs" SelectionMode="Single" MinHeight="180" MaxHeight="460"/>
+                <ListBox x:Name="lbSubs" SelectionMode="Single" MinHeight="180" MaxHeight="340" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto"/>
                 <WrapPanel Margin="0,8,0,6">
                   <Button x:Name="btnSubToggle" Content="Keep / drop" Margin="0,0,6,6" ToolTip="Keep the selected track, or drop it. Double-click a track does the same."/>
                   <Button x:Name="btnSubUp" Content="Up" Margin="0,0,6,6" ToolTip="Move the selected kept track earlier"/>
                   <Button x:Name="btnSubDown" Content="Down" Margin="0,0,6,6" ToolTip="Move the selected kept track later"/>
                   <Button x:Name="btnSubAdd" Content="Add file..." Margin="0,0,6,6" ToolTip="Adds a subtitle file [.srt] from anywhere to the selected film: its language, SDH and forced are guessed from the name and the text, you confirm them, and it is copied next to the film under the name RazAV1 reads [Film.rum.srt] and kept. Old encodings are converted in the encode."/>
                   <Button x:Name="btnSubConvert" Content="Convert to UTF-8..." Margin="0,0,6,6" ToolTip="Saves a UTF-8 copy of a subtitle file in an old encoding [Windows-1250, ISO-8859-2, broken letters, Romanian s and t with a cedilla], next to the film as Film.rum.utf8.srt; the original stays as it is. Converts the subtitle file selected in the list, or asks for files when a track from the film is selected. The encode converts kept files by itself; this is for using the file outside RazAV1."/>
-                  <Button x:Name="btnSubRefresh" Content="Refresh" Margin="0,0,16,6" ToolTip="Looks again for subtitle files next to the films in the queue. A file you deleted leaves the list [the picture track it was read from takes its place again]; a new file shows up, dropped until you keep it."/>
-                  <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                    <TextBlock Text="On by default" VerticalAlignment="Center" Foreground="#8A919C" Margin="0,0,8,0"/>
-                    <ComboBox x:Name="cbSubDefault" Width="230" ToolTip="Which subtitle the player switches on by itself. Forced tracks [signs, foreign dialogue] keep their forced flag."/>
-                  </StackPanel>
-                  <StackPanel Orientation="Horizontal" Margin="16,0,0,6">
-                    <TextBlock Text="Image subtitles" VerticalAlignment="Center" Foreground="#8A919C" Margin="0,0,8,0"/>
-                    <ComboBox x:Name="cbSubOcr" Width="280" ToolTip="Blu-ray subtitles are pictures [PGS]. They can be read to text [SRT] with the OCR built into Windows while the film encodes: text is a few hundred KB instead of tens of MB, can be restyled by the player and searched. The language of each track picks the OCR language [Windows needs that language with its OCR feature]. A track that cannot be read stays a picture."/>
-                  </StackPanel>
-                  <Button x:Name="btnSubOcrTest" Content="Test OCR on this track" Margin="8,0,0,6" ToolTip="Reads the first subtitles of the selected picture track [from the first 20 minutes] and shows the text, so you can see how well it reads before the encode. Takes a few seconds to a minute."/>
-                  <Button x:Name="btnSubOcrNow" Content="Read to SRT now" Margin="8,0,0,6" ToolTip="Reads the whole selected picture track to text now and saves it next to the film: Film.eng.ocr.srt when read by Windows OCR and the fixes, Film.eng.ai.srt when the AI OCR read it too [.sdh and .forced added for those tracks], so both reads can sit side by side. It then shows up in this list like the other tracks: move it up or down and make it the default. You can open the file and fix it before the encode. A track with its file is not read again during the encode. Press again to stop."/>
+                  <Button x:Name="btnSubRefresh" Content="Refresh" Margin="0,0,6,6" ToolTip="Looks again for subtitle files next to the films in the queue. A file you deleted leaves the list [the picture track it was read from takes its place again]; a new file shows up, dropped until you keep it."/>
                 </WrapPanel>
+                <Grid Margin="0,2,0,4">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                  </Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                  </Grid.RowDefinitions>
+                  <TextBlock Grid.Row="0" Grid.Column="0" Text="On by default" VerticalAlignment="Center" Foreground="#8A919C" Margin="0,0,12,6"/>
+                  <ComboBox x:Name="cbSubDefault" Grid.Row="0" Grid.Column="1" MaxWidth="320" HorizontalAlignment="Left" MinWidth="230" Margin="0,0,0,6" ToolTip="Which subtitle the player switches on by itself. Forced tracks [signs, foreign dialogue] keep their forced flag."/>
+                  <TextBlock Grid.Row="1" Grid.Column="0" Text="Image subtitles" VerticalAlignment="Center" Foreground="#8A919C" Margin="0,0,12,6"/>
+                  <ComboBox x:Name="cbSubOcr" Grid.Row="1" Grid.Column="1" MaxWidth="320" HorizontalAlignment="Left" MinWidth="230" Margin="0,0,0,6" ToolTip="Blu-ray subtitles are pictures [PGS]. They can be read to text [SRT] with the OCR built into Windows while the film encodes: text is a few hundred KB instead of tens of MB, can be restyled by the player and searched. The language of each track picks the OCR language [Windows needs that language with its OCR feature]. A track that cannot be read stays a picture."/>
+                </Grid>
               </StackPanel>
             </Border>
-            <Border Style="{StaticResource Card}" MaxWidth="430" Margin="0,0,10,10" VerticalAlignment="Stretch">
+            <Border Style="{StaticResource Card}" MaxWidth="560" Margin="0,0,10,10" VerticalAlignment="Stretch">
               <StackPanel>
                 <TextBlock Style="{StaticResource Head}" Text="APP DEFAULTS  [for every file; the same as in App settings]" TextWrapping="Wrap" Margin="0,0,0,2"/>
                 <CheckBox x:Name="chkAppAiOcr" Content="Use AI OCR when it is downloaded  [GLM-OCR, Setup and updates]" Margin="0,8,0,0"/>
+                <CheckBox x:Name="chkAppTess" Content="Use Tesseract when it is downloaded  [a third reader for the subtitles in doubt]" Margin="0,8,0,0"/>
+                <CheckBox x:Name="chkAppAiHeavy" Content="Use the heavier AI when it is downloaded  [Qwen3-VL, for the subtitles in doubt]" Margin="0,8,0,0"/>
                 <TextBlock x:Name="txtAppAiOcr" Foreground="#8A919C" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                <Button x:Name="btnAppSetup" Content="Setup and updates" HorizontalAlignment="Left" Margin="0,8,0,0"/>
+                <Button x:Name="btnAppSetup" Content="Setup and updates" HorizontalAlignment="Left" Margin="0,8,0,0" ToolTip="Download the other readers and switch them on or off there: AI OCR [GLM-OCR], Tesseract, the heavier AI [Qwen3-VL]. They apply to every film."/>
+                <Border BorderBrush="{StaticResource BrLine}" BorderThickness="0,1,0,0" Margin="0,10,0,6"/>
+                <TextBlock Style="{StaticResource Head}" Text="OCR  [image subtitles read to text]" Margin="0,0,0,6"/>
+                <WrapPanel>
+                  <Button x:Name="btnSubOcrTest" Content="Test OCR on this track" Margin="0,0,6,6" ToolTip="Reads the first subtitles of the selected picture track [from the first 20 minutes] and shows the text, so you can see how well it reads before the encode. Takes a few seconds to a minute."/>
+                  <Button x:Name="btnSubOcrNow" Content="Read to SRT now" Margin="0,0,6,6" ToolTip="Reads the whole selected picture track to text now and saves it next to the film: Film.eng.ocr.srt when read by Windows OCR and the fixes, Film.eng.ai.srt when the AI OCR read it too [.sdh and .forced added for those tracks], so both reads can sit side by side. It then shows up in this list like the other tracks: move it up or down and make it the default. You can open the file and fix it before the encode. A track with its file is not read again during the encode. Press again to stop."/>
+                  <Button x:Name="btnSubOcrHist" Content="OCR history..." Margin="0,0,6,6" ToolTip="The reads kept from comparisons with a reference SRT, for every language: how many lines and words each read got wrong, the most common mistakes and the fixes learned from them."/>
+                  <Button x:Name="btnSubWords" Content="Word base..." Margin="0,0,6,6" ToolTip="Builds the word base of a language from ordinary SRT files of any films [they do not need to match anything you read]: how often each word and each two words are written. The OCR uses it to put back accents real text writes in that place. Only the counts are kept. Files with too few accents [many SRTs online have none] are left out and listed."/>
+                </WrapPanel>
+                <StackPanel Margin="0,2,0,0">
+                  <CheckBox x:Name="chkSubOcrInk" Content="Accents from the picture" Margin="0,0,0,6" ToolTip="Romanian: each word's letters are matched with their own marks in the picture, and a comma under t or s, a breve or circumflex over a, a circumflex over i that the OCR left out is put in [fata gets its t-comma when the comma is there]. Accents are only put in, and only when that makes a real word."/>
+                  <CheckBox x:Name="chkSubOcrWords" Content="Use the word base" Margin="0,0,0,6" ToolTip="The OCR of this film uses the word base of its language [Word base...]: a word is changed into another form of itself with other accents only when the words around it clearly ask for that form in real text, or when its own form never turns up in real text."/>
+                  <CheckBox x:Name="chkSubOcrFixes" Content="Use learned OCR fixes" Margin="0,0,0,6" ToolTip="The OCR of this film uses the fixes learned from the OCR history of its language: a word read wrong in two films or more, the same way, and never right as read. A fix that later turns out wrong is dropped by itself."/>
+                  <CheckBox x:Name="chkSubOcrLearn" Content="Keep OCR results compared with a reference" Margin="0,0,0,6" ToolTip="When an OCR read of this film is compared with a reference SRT [in the OCR window], the result is kept in the OCR history next to the app: how many lines and words were wrong, and every word read wrong with the right one [the last 50 tracks of each language]. The fixes are learned from it."/>
+                </StackPanel>
+                <TextBox x:Name="tbSubOcrLog" Text="OCR log: Test OCR and Read to SRT now show their steps here." Foreground="#8A919C" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12" Height="140" Margin="0,4,0,0" VerticalScrollBarVisibility="Auto" ToolTip="What the OCR is doing now: Windows OCR, the AI OCR, Tesseract and the heavier AI, step by step. It stays here after the run."/>
               </StackPanel>
             </Border>
           </WrapPanel>
@@ -1381,6 +1402,14 @@ function Load-Xaml([string]$x) {
         if ($w.SizeToContent -eq 'Manual' -and -not [double]::IsNaN($w.Height)) { $w.Height = [math]::Min($wa.Height, $w.Height * $sc) }
         if ($w.MinWidth -gt 0) { $w.MinWidth = [math]::Min($wa.Width, $w.MinWidth * $sc) }
         if ($w.MinHeight -gt 0) { $w.MinHeight = [math]::Min($wa.Height, $w.MinHeight * $sc) }
+        if (-not [double]::IsInfinity($w.MaxHeight)) { $w.MaxHeight = $w.MaxHeight * $sc }
+    }
+    # 1.2.1: no window grows past the screen [with a big UI size the update question did, and its buttons
+    # were out of reach]; what does not fit scrolls inside it
+    if ($w -is [System.Windows.Window]) {
+        $wa2 = [System.Windows.SystemParameters]::WorkArea
+        $w.MaxHeight = [math]::Min($w.MaxHeight, $wa2.Height)
+        $w.MaxWidth = [math]::Min($w.MaxWidth, $wa2.Width)
     }
     return $w
 }
@@ -1393,18 +1422,26 @@ function Gui-Pump {
 $AskXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="RazAV1" Width="520" SizeToContent="Height" WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        Title="RazAV1" Width="520" MinWidth="360" MinHeight="180" SizeToContent="Height" WindowStartupLocation="CenterOwner" ResizeMode="CanResizeWithGrip"
         Background="#000000" Foreground="#D6DAE1" FontFamily="Segoe UI" FontSize="13" ShowInTaskbar="False" UseLayoutRounding="True">
   <Window.Resources>
 {{RES}}
   </Window.Resources>
   <Border Style="{StaticResource Card}" Margin="12">
-    <StackPanel>
-      <TextBlock x:Name="txtAskTitle" FontSize="15" FontWeight="SemiBold" Foreground="#5B9BF0" Margin="0,0,0,8"/>
-      <TextBlock x:Name="txtAskText" TextWrapping="Wrap" LineHeight="19"/>
-      <TextBox x:Name="tbAsk" Margin="0,12,0,0" Visibility="Collapsed"/>
-      <WrapPanel x:Name="wpAsk" HorizontalAlignment="Right" Margin="0,16,0,0"/>
-    </StackPanel>
+    <Grid>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+      <TextBlock x:Name="txtAskTitle" Grid.Row="0" FontSize="15" FontWeight="SemiBold" Foreground="#5B9BF0" Margin="0,0,0,8"/>
+      <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <TextBlock x:Name="txtAskText" TextWrapping="Wrap" LineHeight="19" Margin="0,0,6,0"/>
+      </ScrollViewer>
+      <TextBox x:Name="tbAsk" Grid.Row="2" Margin="0,12,0,0" Visibility="Collapsed"/>
+      <WrapPanel x:Name="wpAsk" Grid.Row="3" HorizontalAlignment="Right" Margin="0,16,0,0"/>
+    </Grid>
   </Border>
 </Window>
 '@
@@ -1462,6 +1499,8 @@ $OcrTestXaml = @'
       <TextBlock x:Name="txtOcrHead" DockPanel.Dock="Top" TextWrapping="Wrap" Foreground="#D6DAE1" Margin="0,0,0,6"/>
       <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6" LastChildFill="False">
         <CheckBox x:Name="chkOcrChanged" Content="Only the lines that were changed or marked" VerticalAlignment="Center"/>
+        <Button x:Name="btnOcrHist" DockPanel.Dock="Right" Content="OCR history..." Padding="10,3" Margin="6,0,0,0"
+                ToolTip="The reads kept from comparisons with a reference SRT, for every language: how many lines and words each read got wrong, the most common mistakes and the fixes learned from them."/>
         <Button x:Name="btnOcrRef" DockPanel.Dock="Right" Content="Compare with a reference SRT..." Padding="10,3"
                 ToolTip="Pick an SRT you trust for the same film [a retail or hand-corrected one]. Each line is matched by its time and the window shows how many lines each read got wrong, with the word and letter error rates, and the reference beside the lines."/>
       </DockPanel>
@@ -1516,7 +1555,7 @@ function Test-SubOcr {
     if (-not (Test-Path -LiteralPath $psExe)) { $psExe = 'powershell.exe' }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $psExe
-    $psi.Arguments = (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $AppRoot 'av1_helper.ps1'), '-Mode', 'ocr', '-Source', [string]$it.Path, '-OcrTracks', ([string]$k + ':' + [string]$t.Lang), '-OcrDir', $dir, '-OcrTest', '1', '-OcrAi', (Get-OcrAiFlag)) | ForEach-Object { Quote-Arg $_ }) -join ' '
+    $psi.Arguments = (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $AppRoot 'av1_helper.ps1'), '-Mode', 'ocr', '-Source', [string]$it.Path, '-OcrTracks', ([string]$k + ':' + [string]$t.Lang), '-OcrDir', $dir, '-OcrTest', '1', '-OcrAi', (Get-OcrAiFlag), '-OcrFixes', (Get-Choice 'ocr_fixes' ([string]$it.OcrFixes)), '-OcrWords', (Get-Choice 'ocr_words' ([string]$it.OcrWords)), '-OcrInk', (Get-Choice 'ocr_ink' ([string]$it.OcrInk)), '-OcrTess', (Get-OcrTessFlag), '-OcrHeavy', (Get-OcrHeavyFlag)) | ForEach-Object { Quote-Arg $_ }) -join ' '
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.RedirectStandardError = $true
@@ -1530,11 +1569,15 @@ function Test-SubOcr {
         $errTask = $p.StandardError.ReadToEndAsync()
         $outTask = $p.StandardOutput.ReadToEndAsync()
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        Start-OcrLog (T 'Starting...')
+        # [rc15: the heavier AI loads a model of several GB first]
+        $limit = 300; if ((Get-OcrHeavyFlag) -eq '1') { $limit = 900 }
         while (-not $p.HasExited) {
-            Pump-Ui
-            Start-Sleep -Milliseconds 100
-            if ($sw.Elapsed.TotalSeconds -gt 300) { try { $p.Kill() } catch { }; break }
+            Wait-Ui 100
+            Update-OcrLog $dir
+            if ($sw.Elapsed.TotalSeconds -gt $limit) { try { & taskkill.exe /T /F /PID $p.Id 2>&1 | Out-Null } catch { }; break }
         }
+        Update-OcrLog $dir
         $tf = Join-Path $dir ('test_' + $k + '.txt')
         $sf = Join-Path $dir ('sub_' + $k + '.txt')
         if (Test-Path -LiteralPath $tf) { $text = [System.IO.File]::ReadAllText($tf) }
@@ -1551,11 +1594,11 @@ function Test-SubOcr {
         $G.btnSubOcrTest.IsEnabled = $true
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Show-OcrTable $text ''
+    Show-OcrTable $text '' (Get-OcrInfo $it $t 'test')
 }
 
 # rc13: the lines of an OCR run side by side [time, as read, fixed, with the AI, note], or its plain text
-function Show-OcrTable([string]$text, [string]$title) {
+function Show-OcrTable([string]$text, [string]$title, $info = $null) {
     $w = Load-Xaml $OcrTestXaml
     $owner = Get-TopWindow
     try { if ($null -ne $owner -and $owner.IsVisible) { $w.Owner = $owner } else { $w.WindowStartupLocation = 'CenterScreen' } } catch { }
@@ -1596,7 +1639,7 @@ function Show-OcrTable([string]$text, [string]$title) {
             })
         # rc13: the lines against an SRT the user trusts [error rates for each column]
         $bref = $w.FindName('btnOcrRef')
-        $bref.Tag = @{ All = $all; AnyAi = $anyAi }
+        $bref.Tag = @{ All = $all; AnyAi = $anyAi; Info = $info }
         $bref.Add_Click({ param($sd, $e)
                 $win = [System.Windows.Window]::GetWindow($sd)
                 $d = New-Object Microsoft.Win32.OpenFileDialog
@@ -1605,6 +1648,12 @@ function Show-OcrTable([string]$text, [string]$title) {
                 if (-not $d.ShowDialog($win)) { return }
                 try { $sum = Compare-OcrReference @($sd.Tag.All) ([string]$d.FileName) ([bool]$sd.Tag.AnyAi) }
                 catch { Gui-Msg ((T 'The reference SRT could not be read:') + ' ' + $_.Exception.Message); return }
+                # rc6: kept in the OCR history when the film has it switched on
+                $inf = $sd.Tag.Info
+                if ($null -ne $inf -and [string]$inf.Learn -eq '1') {
+                    try { $sum += "`r`n" + (Save-OcrHistory @($sd.Tag.All) $inf) }
+                    catch { $sum += "`r`n" + (T 'The OCR history could not be saved:') + ' ' + $_.Exception.Message }
+                }
                 $tb = $win.FindName('txtOcrRef'); $tb.Text = $sum; $tb.Visibility = 'Visible'
                 $dgw = $win.FindName('dgOcr')
                 $dgw.Columns[4].Visibility = 'Visible'
@@ -1621,11 +1670,18 @@ function Show-OcrTable([string]$text, [string]$title) {
         $dg.Visibility = 'Collapsed'
         $w.FindName('chkOcrChanged').Visibility = 'Collapsed'
         $w.FindName('btnOcrRef').Visibility = 'Collapsed'
+        $w.FindName('btnOcrHist').Visibility = 'Collapsed'
         $tb = $w.FindName('tbOcrTest')
         $tb.Visibility = 'Visible'
         $tb.Text = $text
     }
+    if ($inRows) { $w.FindName('btnOcrHist').Add_Click({ Show-OcrHistory }) }
     [void]$w.ShowDialog()
+}
+
+# rc6: what the OCR window needs to keep a comparison in the OCR history
+function Get-OcrInfo($it, $t, [string]$kind) {
+    return @{ Lang = [string]$t.Lang; Film = [string]$it.Path; Track = [string]$t.Index; Kind = $kind; Learn = (Get-Choice 'ocr_learn' ([string]$it.OcrLearn)); FixesOn = (Get-Choice 'ocr_fixes' ([string]$it.OcrFixes)) }
 }
 
 # ---- rc13: an OCR read against a reference SRT [the same film, a text the user trusts] ----
@@ -1652,6 +1708,54 @@ public static class OcrCompare
     public static int Letters(string a, string b) { return Dist((a ?? "").ToCharArray(), (b ?? "").ToCharArray()); }
     public static string[] Words(string a) { return (a ?? "").Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries); }
     public static int WordDist(string a, string b) { return Dist(Words(a), Words(b)); }
+    // 1.2.1-rc6: the words of two lines lined up, as M [same], C [only the case differs], S [our word, theirs],
+    // D [ours only] and I [theirs only], for the OCR history. Words are letters and digits [punctuation is left
+    // out], cut as the OCR's learned fixes cut them.
+    public static string[] Toks(string a)
+    {
+        var ms = System.Text.RegularExpressions.Regex.Matches(a ?? "", @"(?<![\p{L}\p{N}])[\p{L}\p{N}][\p{L}\p{N}'\u2019]*");
+        var r = new string[ms.Count];
+        // rc9: quotes written as two apostrophes [''Bond''] are not part of the word; "dracu'" keeps its one
+        for (int i = 0; i < ms.Count; i++)
+        {
+            string w = ms[i].Value;
+            if (w.EndsWith("''") || w.EndsWith("\u2019\u2019")) w = w.TrimEnd('\'', '\u2019');
+            r[i] = w;
+        }
+        return r;
+    }
+    public static string[] Align(string a, string b)
+    {
+        string[] x = Toks(a), y = Toks(b);
+        int n = x.Length, m = y.Length;
+        int[,] d = new int[n + 1, m + 1];
+        for (int i = 0; i <= n; i++) d[i, 0] = 2 * i;
+        for (int j = 0; j <= m; j++) d[0, j] = 2 * j;
+        for (int i = 1; i <= n; i++)
+            for (int j = 1; j <= m; j++)
+            {
+                int c = string.Equals(x[i - 1], y[j - 1], StringComparison.Ordinal) ? 0 : (string.Equals(x[i - 1], y[j - 1], StringComparison.OrdinalIgnoreCase) ? 1 : 2);
+                d[i, j] = Math.Min(Math.Min(d[i - 1, j] + 2, d[i, j - 1] + 2), d[i - 1, j - 1] + c);
+            }
+        var ops = new System.Collections.Generic.List<string>();
+        int p = n, q = m;
+        while (p > 0 || q > 0)
+        {
+            if (p > 0 && q > 0)
+            {
+                int c = string.Equals(x[p - 1], y[q - 1], StringComparison.Ordinal) ? 0 : (string.Equals(x[p - 1], y[q - 1], StringComparison.OrdinalIgnoreCase) ? 1 : 2);
+                if (d[p, q] == d[p - 1, q - 1] + c)
+                {
+                    ops.Add((c == 0 ? "M\t" + x[p - 1] : (c == 1 ? "C\t" : "S\t") + x[p - 1] + "\t" + y[q - 1]));
+                    p--; q--; continue;
+                }
+            }
+            if (p > 0 && d[p, q] == d[p - 1, q] + 2) { ops.Add("D\t" + x[p - 1]); p--; }
+            else { ops.Add("I\t" + y[q - 1]); q--; }
+        }
+        ops.Reverse();
+        return ops.ToArray();
+    }
 }
 '@
 
@@ -1695,7 +1799,7 @@ function Compare-OcrReference($rows, [string]$path, [bool]$anyAi) {
     if ($anyAi) { $cols += , @('Ai', (T 'With AI')) }
     $srtCol = 'Fixed'; if ($anyAi) { $srtCol = 'Ai' }
     $stat = @{}
-    foreach ($c in $cols) { $stat[$c[0]] = @{ Lines = 0; WordErr = 0; LetterErr = 0 } }
+    foreach ($c in $cols) { $stat[$c[0]] = @{ Lines = 0; WordErr = 0; LetterErr = 0; WordErrNc = 0; CaseOnly = 0 } }
     $refWords = 0; $refLetters = 0; $matched = 0
     $t0 = [long]::MaxValue; $t1 = 0L
     foreach ($r in $rows) {
@@ -1711,8 +1815,9 @@ function Compare-OcrReference($rows, [string]$path, [bool]$anyAi) {
         $refWords += ([OcrCompare]::Words($rt)).Length; $refLetters += $rt.Length
         foreach ($c in $cols) {
             $ot = Get-CompareText ([string]$r.($c[0]))
-            if ($ot -cne $rt) { $stat[$c[0]].Lines++ }
+            if ($ot -cne $rt) { $stat[$c[0]].Lines++; if ($ot.ToLowerInvariant() -ceq $rt.ToLowerInvariant()) { $stat[$c[0]].CaseOnly++ } }
             $stat[$c[0]].WordErr += [OcrCompare]::WordDist($ot, $rt)
+            $stat[$c[0]].WordErrNc += [OcrCompare]::WordDist($ot.ToLowerInvariant(), $rt.ToLowerInvariant())
             $stat[$c[0]].LetterErr += [OcrCompare]::Letters($ot, $rt)
         }
         $r.Diff = ((Get-CompareText ([string]$r.$srtCol)) -cne $rt)
@@ -1728,7 +1833,7 @@ function Compare-OcrReference($rows, [string]$path, [bool]$anyAi) {
         $missed++
         $n = ([OcrCompare]::Words([string]$e.Text)).Length
         $refWords += $n; $refLetters += ([string]$e.Text).Length
-        foreach ($c in $cols) { $stat[$c[0]].Lines++; $stat[$c[0]].WordErr += $n; $stat[$c[0]].LetterErr += ([string]$e.Text).Length }
+        foreach ($c in $cols) { $stat[$c[0]].Lines++; $stat[$c[0]].WordErr += $n; $stat[$c[0]].WordErrNc += $n; $stat[$c[0]].LetterErr += ([string]$e.Text).Length }
     }
     $total = @($rows).Count + $missed
     $out = @(((T 'Reference {0}: {1} of our {2} lines matched by time, {3} reference lines in the same stretch with no line of ours.') -f [System.IO.Path]::GetFileName($path), $matched, @($rows).Count, $missed))
@@ -1741,7 +1846,340 @@ function Compare-OcrReference($rows, [string]$path, [bool]$anyAi) {
         $out += ((T '{0}: {1} lines differ [{2:0.0}%], word error rate {3:0.00}%, letter error rate {4:0.00}%.') -f $c[1], $st.Lines, $pl, $pw, $pc)
     }
     $out += (T 'Line breaks, tags and curly quotes are not counted. A line can differ only in punctuation or in how the reference itself was written.')
+    # rc6: kept for the OCR history
+    $script:OcrLastCompare = @{ Stat = $stat; Total = $total; RefWords = $refWords; Matched = $matched; Missed = $missed; AnyAi = $anyAi }
     return ($out -join "`r`n")
+}
+
+# ---- 1.2.1-rc6: the OCR history [ocr_learn\<language>]: every run compared with a reference SRT ----
+#   history.tsv     one line for each run, kept for good [how many lines and words each read got wrong]
+#   tracks\*.tsv    the words of the last 50 tracks: those read right [ok] and every word read wrong with the
+#                   right one [p]; a new read of the same film and track takes the place of the old one
+#   fixes.tsv       the learned fixes: a word read wrong in two films or more, the same way at least 4 times
+#                   in 5, and never right as read; dropped when it is later read right or the fix makes a word
+#                   wrong. The OCR uses them when "Use learned OCR fixes" is on.
+$OcrDbTracks = 50
+$OcrDbEnc = New-Object System.Text.UTF8Encoding($false)
+
+function Save-OcrHistory($rows, $info) {
+    Add-CachedType 'OcrCompare' $OcrCompareSource
+    $lc = $script:OcrLastCompare
+    if ($null -eq $lc) { return '' }
+    $dir = Get-OcrDbDir ([string]$info.Lang)
+    $tdir = Join-Path $dir 'tracks'
+    New-Item -ItemType Directory -Force -Path $tdir | Out-Null
+    $film = [System.IO.Path]::GetFileNameWithoutExtension([string]$info.Film)
+    $track = [string]$info.Track
+    $kind = [string]$info.Kind
+    $now = Get-Date
+    $ok = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    $pairs = New-Object System.Collections.Generic.List[string]
+    $rFix = 0; $rBroke = 0; $aFix = 0; $aBroke = 0
+    $brokeBy = @{}
+    $useAi = [bool]$lc.AnyAi
+    foreach ($r in $rows) {
+        $rt = [string]$r.Ref
+        if ($rt -eq '') { continue }
+        $rtl = $rt.ToLowerInvariant()
+        # lines put right and broken, words only [case aside]: the fixes against the Windows OCR read, the AI
+        # against the fixes
+        $rawOk = ((Get-CompareText ([string]$r.Raw)).ToLowerInvariant() -ceq $rtl)
+        $fixOk = ((Get-CompareText ([string]$r.Fixed)).ToLowerInvariant() -ceq $rtl)
+        if (-not $rawOk -and $fixOk) { $rFix++ }
+        if ($rawOk -and -not $fixOk) {
+            $rBroke++
+            foreach ($sp in ([string]$r.Steps -split ' \| ')) { $nm = ($sp -split ':')[0].Trim(); if ($nm -ne '') { $brokeBy[$nm] = 1 + [int]$brokeBy[$nm] } }
+        }
+        $cols = @(, @('F', 'Fixed'))
+        if ($useAi) {
+            $aiOk = ((Get-CompareText ([string]$r.Ai)).ToLowerInvariant() -ceq $rtl)
+            if (-not $fixOk -and $aiOk) { $aFix++ }
+            if ($fixOk -and -not $aiOk) { $aBroke++ }
+            $cols += , @('A', 'Ai')
+        }
+        $ctx = ([regex]::Replace($rt, '\s+', ' ')).Trim()
+        foreach ($c in $cols) {
+            $ops = @([OcrCompare]::Align((Get-CompareText ([string]$r.($c[1]))), $rt))
+            $bad = 0; $refN = 0
+            foreach ($op in $ops) {
+                $f = $op.Split("`t")
+                if ($f[0] -ne 'M' -and $f[0] -ne 'C') { $bad++ }
+                if ($f[0] -ne 'D') { $refN++ }
+                if ($c[0] -eq 'F' -and ($f[0] -eq 'M' -or $f[0] -eq 'C')) { [void]$ok.Add($f[1].ToLowerInvariant()) }
+            }
+            # a line worded another way [the reference is another translation] says nothing about misreads
+            if ($bad -gt [math]::Max(1, [math]::Floor($refN / 2))) { continue }
+            foreach ($op in $ops) {
+                $f = $op.Split("`t")
+                if ($f[0] -ne 'S' -or $f[1].Length -lt 2) { continue }
+                # a misread is a few letters off, not another word
+                if ([OcrCompare]::Letters($f[1].ToLowerInvariant(), $f[2].ToLowerInvariant()) -gt [math]::Max(1, [math]::Floor($f[2].Length / 3))) { continue }
+                $pairs.Add(('p' + "`t" + $c[0] + "`t" + $f[1] + "`t" + $f[2] + "`t" + $ctx))
+            }
+        }
+    }
+    # the words of this track: the read before of the same film and track [and the same kind, test or whole]
+    # gives its place
+    foreach ($old in @(Get-ChildItem -LiteralPath $tdir -Filter '*.tsv' -ErrorAction SilentlyContinue)) {
+        $h = ''
+        try { $rd = New-Object System.IO.StreamReader($old.FullName, $OcrDbEnc); try { $h = [string]$rd.ReadLine() } finally { $rd.Close() } } catch { }
+        $hf = $h.Split("`t")
+        if ($hf.Count -ge 7 -and $hf[1] -eq $film -and $hf[2] -eq $track -and $hf[6] -eq $kind) { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue }
+    }
+    $safe = [regex]::Replace($film, '[^\w\-]+', '_'); if ($safe.Length -gt 40) { $safe = $safe.Substring(0, 40) }
+    $name = $now.ToString('yyyyMMdd-HHmmss') + '_' + $safe + '_t' + $track + '.tsv'
+    $okList = New-Object System.Collections.Generic.List[string]; foreach ($w in $ok) { $okList.Add($w) }; $okList.Sort([StringComparer]::Ordinal)
+    $lines = @(('#film' + "`t" + $film + "`t" + $track + "`t" + (Get-OcrDbLang ([string]$info.Lang)) + "`t" + $AppVersion + "`t" + $now.ToString('yyyy-MM-dd HH:mm') + "`t" + $kind), ('ok' + "`t" + ($okList.ToArray() -join ' '))) + $pairs.ToArray()
+    [System.IO.File]::WriteAllLines((Join-Path $tdir $name), [string[]]$lines, $OcrDbEnc)
+    $all = @(Get-ChildItem -LiteralPath $tdir -Filter '*.tsv' | Sort-Object Name)
+    for ($i = 0; $i -lt $all.Count - $OcrDbTracks; $i++) { Remove-Item -LiteralPath $all[$i].FullName -Force -ErrorAction SilentlyContinue }
+    $learn = Update-OcrLearned $dir
+    # the run, kept for good
+    $hist = Join-Path $dir 'history.tsv'
+    if (-not (Test-Path -LiteralPath $hist)) {
+        [System.IO.File]::WriteAllText($hist, ((@('#date', 'version', 'film', 'track', 'kind', 'lines', 'matched', 'missed', 'ai', 'raw_lines', 'raw_wer', 'fixed_lines', 'fixed_wer', 'fixed_wer_nocase', 'fixed_case_only', 'ai_lines', 'ai_wer', 'ai_wer_nocase', 'ai_case_only', 'rules_fixed', 'rules_broke', 'ai_fixed', 'ai_broke', 'broke_by', 'learned_on', 'learned_fixes') -join "`t") + "`r`n"), $OcrDbEnc)
+    }
+    $inv0 = [System.Globalization.CultureInfo]::InvariantCulture
+    $pct = { param($a, $b) if ([double]$b -le 0) { return '0.00' }; return (100.0 * [double]$a / [double]$b).ToString('0.00', $inv0) }
+    $st = $lc.Stat
+    $v = @($now.ToString('yyyy-MM-dd HH:mm'), $AppVersion, $film, $track, $kind, [string]$lc.Total, [string]$lc.Matched, [string]$lc.Missed, $(if ($useAi) { '1' } else { '0' }),
+        [string]$st['Raw'].Lines, (& $pct $st['Raw'].WordErr $lc.RefWords),
+        [string]$st['Fixed'].Lines, (& $pct $st['Fixed'].WordErr $lc.RefWords), (& $pct $st['Fixed'].WordErrNc $lc.RefWords), [string]$st['Fixed'].CaseOnly)
+    if ($useAi) { $v += @([string]$st['Ai'].Lines, (& $pct $st['Ai'].WordErr $lc.RefWords), (& $pct $st['Ai'].WordErrNc $lc.RefWords), [string]$st['Ai'].CaseOnly) } else { $v += @('', '', '', '') }
+    $bb = (@($brokeBy.Keys | Sort-Object { [int]$brokeBy[$_] } -Descending | ForEach-Object { $_ + ' ' + $brokeBy[$_] }) -join ', ')
+    $v += @([string]$rFix, [string]$rBroke, [string]$aFix, [string]$aBroke, $bb, [string]$info.FixesOn, [string]$learn.Count)
+    [System.IO.File]::AppendAllText($hist, ((@($v | ForEach-Object { ([string]$_).Replace("`t", ' ') }) -join "`t") + "`r`n"), $OcrDbEnc)
+    $runs = @([System.IO.File]::ReadAllLines($hist, $OcrDbEnc) | Where-Object { $_ -ne '' -and -not $_.StartsWith('#') }).Count
+    $kept = @(Get-ChildItem -LiteralPath $tdir -Filter '*.tsv').Count
+    return ((T 'Kept in the OCR history [{0}]: {1} runs, the mistakes of the last {2} tracks, {3} learned fixes [{4} new].') -f (Get-OcrDbLang ([string]$info.Lang)), $runs, $kept, $learn.Count, $learn.New)
+}
+
+# The learned fixes of one language, from its kept tracks [see above]. Returns @{ Count; New }.
+function Update-OcrLearned([string]$dir) {
+    $tdir = Join-Path $dir 'tracks'
+    $ok = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    $pf = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+    $wn = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+    foreach ($f in @(Get-ChildItem -LiteralPath $tdir -Filter '*.tsv' -ErrorAction SilentlyContinue)) {
+        $ls = [System.IO.File]::ReadAllLines($f.FullName, $OcrDbEnc)
+        if ($ls.Count -eq 0) { continue }
+        $hf = $ls[0].Split("`t"); if ($hf.Count -lt 2) { continue }
+        $film = $hf[1]
+        foreach ($ln in $ls) {
+            if ($ln.StartsWith("ok`t")) { foreach ($w in $ln.Substring(3).Split(' ')) { if ($w -ne '') { [void]$ok.Add($w) } }; continue }
+            if (-not $ln.StartsWith("p`tF`t")) { continue }
+            $c = $ln.Split("`t"); if ($c.Count -lt 4) { continue }
+            $key = $c[2] + "`t" + $c[3]
+            if (-not $pf.ContainsKey($key)) { $pf[$key] = @{ W = $c[2]; R = $c[3]; Films = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)); N = 0 } }
+            [void]$pf[$key].Films.Add($film); $pf[$key].N = [int]$pf[$key].N + 1
+            $wn[$c[2]] = 1 + [int]$wn[$c[2]]
+        }
+    }
+    # rc10: a word written so in real text [the word base, 3 times or more] is a real word, never fixed; a right
+    # form written in real text counts as read right
+    $wb = $false
+    if (Test-Path -LiteralPath (Join-Path $dir 'words.tsv')) {
+        try { Add-CachedType 'RazWordBase' $WordBaseSource; $wb = ([RazWordBase]::Load($dir) -gt 0) } catch { $wb = $false }
+    }
+    $fixFile = Join-Path $dir 'fixes.tsv'
+    $keep = New-Object System.Collections.Specialized.OrderedDictionary ([StringComparer]::Ordinal)
+    if (Test-Path -LiteralPath $fixFile) {
+        foreach ($ln in [System.IO.File]::ReadAllLines($fixFile, $OcrDbEnc)) {
+            if ($ln.StartsWith('#')) { continue }
+            $c = $ln.Split("`t"); if ($c.Count -lt 2 -or $c[0] -eq '') { continue }
+            # read right since, or the fix made a right word wrong: dropped; rc7: and its right form must be one
+            # our reads got right somewhere
+            $rightOk = ($ok.Contains($c[1].ToLowerInvariant()) -or ($wb -and [RazWordBase]::Uni($c[1]) -ge 3))
+            if ($ok.Contains($c[0].ToLowerInvariant()) -or $pf.ContainsKey($c[1] + "`t" + $c[0]) -or -not $rightOk -or ($wb -and [RazWordBase]::Uni($c[0]) -ge 3)) { continue }
+            if ($keep.Contains($c[0])) { continue }
+            # the films and times seen, brought up to date [a fix of a real word needs three films, see the OCR]
+            $pk = $c[0] + "`t" + $c[1]
+            if ($pf.ContainsKey($pk) -and $c.Count -ge 5) {
+                $fo = 0; if ($c[2] -match '^\d+$') { $fo = [int]$c[2] }
+                $so = 0; if ($c[3] -match '^\d+$') { $so = [int]$c[3] }
+                $ln = ($c[0] + "`t" + $c[1] + "`t" + [math]::Max($fo, $pf[$pk].Films.Count) + "`t" + [math]::Max($so, [int]$pf[$pk].N) + "`t" + $c[4])
+            }
+            $keep[$c[0]] = $ln
+        }
+    }
+    $new = 0
+    foreach ($e in @($pf.Values)) {
+        if ($e.Films.Count -lt 2 -or $e.W.Length -lt 2 -or $keep.Contains($e.W)) { continue }
+        if ($e.W.ToLowerInvariant() -ceq $e.R.ToLowerInvariant() -or $ok.Contains($e.W.ToLowerInvariant())) { continue }
+        # rc7: the right form must be a word our reads got right somewhere: a reference SRT that is itself an OCR
+        # rip ["lntr\u0103", "lart\u0103-m\u0103", "SlM"] does not teach its own misreads
+        if (-not ($ok.Contains($e.R.ToLowerInvariant()) -or ($wb -and [RazWordBase]::Uni($e.R) -ge 3))) { continue }
+        if ($wb -and [RazWordBase]::Uni($e.W) -ge 3) { continue }
+        if ([double]$e.N -lt 0.8 * [double]$wn[$e.W]) { continue }
+        $keep[$e.W] = ($e.W + "`t" + $e.R + "`t" + $e.Films.Count + "`t" + $e.N + "`t" + (Get-Date -Format 'yyyy-MM-dd'))
+        $new++
+    }
+    $out = @("#wrong`tright`tfilms`tseen`tadded")
+    foreach ($k in $keep.Keys) { $out += [string]$keep[$k] }
+    [System.IO.File]::WriteAllLines($fixFile, [string[]]$out, $OcrDbEnc)
+    return @{ Count = $keep.Count; New = $new }
+}
+
+# The OCR history of every language, as text: the runs, the most common mistakes, the learned fixes
+function Show-OcrHistory {
+    $root = Join-Path $AppRoot 'ocr_learn'
+    $sb = New-Object System.Text.StringBuilder
+    $langs = @()
+    if (Test-Path -LiteralPath $root) { $langs = @(Get-ChildItem -LiteralPath $root -Directory | Sort-Object Name) }
+    if ($langs.Count -eq 0) { [void]$sb.AppendLine((T 'No OCR history yet. Switch on "Keep OCR results compared with a reference" for the film, then compare a read with a reference SRT in the OCR window.')) }
+    $cut = { param($x, [int]$n) $x = [string]$x; if ($x.Length -gt $n) { return $x.Substring(0, $n - 1) + '~' }; return $x.PadRight($n) }
+    foreach ($ld in $langs) {
+        [void]$sb.AppendLine(('==== ' + $ld.Name + ' ').PadRight(118, '='))
+        [void]$sb.AppendLine('')
+        # rc10: the word base
+        $wsrc = Join-Path $ld.FullName 'sources.tsv'; $wwords = Join-Path $ld.FullName 'words.tsv'
+        if (Test-Path -LiteralPath $wwords) {
+            $nsrc = 0; if (Test-Path -LiteralPath $wsrc) { $nsrc = @([System.IO.File]::ReadLines($wsrc, $OcrDbEnc) | Where-Object { $_ -ne '' -and -not $_.StartsWith('#') }).Count }
+            $nw = 0; foreach ($x in [System.IO.File]::ReadLines($wwords, $OcrDbEnc)) { $nw++ }
+            [void]$sb.AppendLine(((T 'Word base: {0} files, {1} different words') -f $nsrc, $nw))
+            [void]$sb.AppendLine('')
+        }
+        # the runs
+        $hist = Join-Path $ld.FullName 'history.tsv'
+        [void]$sb.AppendLine((T 'Runs [kept for good]'))
+        [void]$sb.AppendLine(('{0} {1} {2} {3,6}  {4,-22} {5,-22} {6,-9} {7}' -f (& $cut 'date' 16), (& $cut 'version' 13), (& $cut 'film' 30), 'lines', 'fixed: wrong/wer/wer*', 'with AI: wrong/wer/wer*', 'rules +/-', 'AI +/-'))
+        if (Test-Path -LiteralPath $hist) {
+            foreach ($ln in [System.IO.File]::ReadAllLines($hist, $OcrDbEnc)) {
+                if ($ln -eq '' -or $ln.StartsWith('#')) { continue }
+                $c = $ln.Split("`t"); if ($c.Count -lt 24) { continue }
+                $tot = [math]::Max(1, [int]$c[5])
+                $inv1 = [System.Globalization.CultureInfo]::InvariantCulture
+                $fl = [string]::Format($inv1, '{0:0.0}%/{1}%/{2}%', (100.0 * [int]$c[11] / $tot), $c[12], $c[13])
+                $al = ''; if ($c[8] -eq '1') { $al = [string]::Format($inv1, '{0:0.0}%/{1}%/{2}%', (100.0 * [int]$c[15] / $tot), $c[16], $c[17]) }
+                $nm = $c[2]; if ($c[4] -eq 'test') { $nm = $nm + ' [test]' }
+                $ai2 = ''; if ($c[8] -eq '1') { $ai2 = '+' + $c[21] + '/-' + $c[22] }
+                [void]$sb.AppendLine(('{0} {1} {2} {3,6}  {4,-22} {5,-22} {6,-9} {7}' -f (& $cut $c[0] 16), (& $cut $c[1] 13), (& $cut $nm 30), $c[5], $fl, $al, ('+' + $c[19] + '/-' + $c[20]), $ai2))
+            }
+        }
+        [void]$sb.AppendLine((T 'wrong = lines not exactly like the reference, wer = word error rate, wer* = the same without case, rules and AI = lines they put right [+] and broke [-], case aside.'))
+        [void]$sb.AppendLine('')
+        # the learned fixes and the mistakes of the kept tracks
+        $fixes = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+        $ff = Join-Path $ld.FullName 'fixes.tsv'
+        if (Test-Path -LiteralPath $ff) { foreach ($ln in [System.IO.File]::ReadAllLines($ff, $OcrDbEnc)) { if ($ln.StartsWith('#')) { continue }; $c = $ln.Split("`t"); if ($c.Count -ge 2) { $fixes[$c[0]] = $c[1] } } }
+        $agg = @{ F = (New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)); A = (New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)) }
+        $nt = 0
+        $okAll = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+        foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $ld.FullName 'tracks') -Filter '*.tsv' -ErrorAction SilentlyContinue)) {
+            $nt++
+            $ls = [System.IO.File]::ReadAllLines($f.FullName, $OcrDbEnc)
+            if ($ls.Count -eq 0) { continue }
+            $film = ($ls[0].Split("`t"))[1]
+            foreach ($ln in $ls) {
+                if ($ln.StartsWith("ok`t")) { foreach ($w in $ln.Substring(3).Split(' ')) { if ($w -ne '') { [void]$okAll.Add($w) } }; continue }
+                if (-not $ln.StartsWith("p`t")) { continue }
+                $c = $ln.Split("`t"); if ($c.Count -lt 4 -or -not $agg.ContainsKey($c[1])) { continue }
+                $key = $c[2] + ' -> ' + $c[3]
+                $h = $agg[$c[1]]
+                if (-not $h.ContainsKey($key)) { $h[$key] = @{ W = $c[2]; R = $c[3]; Films = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)); N = 0 } }
+                [void]$h[$key].Films.Add($film); $h[$key].N = [int]$h[$key].N + 1
+            }
+        }
+        foreach ($part in @(@('F', (T 'Most common mistakes of our read [without AI], last {0} tracks'), 30), @('A', (T 'Most common mistakes with AI [what went in the SRT], last {0} tracks'), 15))) {
+            $h = $agg[$part[0]]
+            if ($h.Count -eq 0) { continue }
+            [void]$sb.AppendLine(([string]$part[1] -f $nt))
+            $top = @($h.Keys | Sort-Object @{ Expression = { $h[$_].Films.Count }; Descending = $true }, @{ Expression = { $h[$_].N }; Descending = $true } | Select-Object -First ([int]$part[2]))
+            foreach ($k in $top) {
+                $mk = ''; if ($fixes.ContainsKey([string]$h[$k].W)) { $mk = '  *' }
+                # rc9: the reference's word never read right by us: most likely the reference's own misread
+                # [an SRT that is itself an OCR rip: "lart\u0103", "SlM"]; never learned
+                elseif (-not $okAll.Contains(([string]$h[$k].R).ToLowerInvariant())) { $mk = '  ' + (T '[the reference?]') }
+                [void]$sb.AppendLine(('  {0}  {1}{2}' -f (& $cut $k 40), ((T '{0} films, {1} times') -f $h[$k].Films.Count, $h[$k].N), $mk))
+            }
+            [void]$sb.AppendLine('')
+        }
+        [void]$sb.AppendLine((T '[the reference?] = we never read the right word anywhere: most likely a misread in the reference itself. Never learned.'))
+        [void]$sb.AppendLine(((T 'Learned fixes: {0}  [a word read wrong in 2 films or more and never right as read; * in the lists above]') -f $fixes.Count))
+        $fl2 = @($fixes.Keys | Sort-Object | ForEach-Object { $_ + ' -> ' + $fixes[$_] })
+        for ($i = 0; $i -lt $fl2.Count; $i += 4) { [void]$sb.AppendLine(('  ' + (@($fl2[$i..([math]::Min($fl2.Count, $i + 4) - 1)] | ForEach-Object { (& $cut $_ 28) }) -join ' '))) }
+        [void]$sb.AppendLine('')
+    }
+    Show-OcrTable ($sb.ToString()) (T 'OCR history')
+}
+
+# ---- 1.2.1-rc10: the word base from ordinary SRT files [see core.ps1] ----
+function Add-WordBase {
+    $a = Show-Ask 'Word base' 'Builds the word base from ordinary SRT files of any films, with proper accents [they do not need to match anything you read]. Pick SRT files, or a folder: every SRT in it and in the folders below. The language comes from the file name [Film.rum.srt] or from the text.' @('SRT files...', 'A folder...', 'Cancel')
+    $files = @()
+    if ($a -eq 'SRT files...') {
+        $d = New-Object Microsoft.Win32.OpenFileDialog
+        $d.Title = (T 'SRT files for the word base')
+        $d.Filter = (T 'Subtitle files') + ' (*.srt)|*.srt'
+        $d.Multiselect = $true
+        if (-not $d.ShowDialog()) { return }
+        $files = @($d.FileNames)
+    }
+    elseif ($a -eq 'A folder...') {
+        Add-Type -AssemblyName System.Windows.Forms
+        $d = New-Object System.Windows.Forms.FolderBrowserDialog
+        $d.Description = (T 'SRT files for the word base')
+        if ($d.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $files = @(Get-ChildItem -LiteralPath $d.SelectedPath -Filter '*.srt' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    }
+    else { return }
+    if ($files.Count -eq 0) { Gui-Msg (T 'Nothing was added.'); return }
+    Add-CachedType 'RazWordBase' $WordBaseSource
+    $byLang = @{}
+    $skip = New-Object System.Collections.Generic.List[string]
+    $warn = New-Object System.Collections.Generic.List[string]
+    $i = 0
+    foreach ($f in $files) {
+        $i++; if ($i % 5 -eq 0) { Wait-Ui 1 }
+        $g = Get-SubFileGuess $f
+        $lang = Get-OcrDbLang ([string]$g.Lang)
+        if ($lang -eq 'und') { $skip.Add(([System.IO.Path]::GetFileName($f) + ': ' + (T 'the language is not known [put it in the name: Film.rum.srt]'))); continue }
+        if (-not $byLang.ContainsKey($lang)) { $byLang[$lang] = New-Object System.Collections.Generic.List[string] }
+        $byLang[$lang].Add($f)
+    }
+    $sb = New-Object System.Text.StringBuilder
+    $sha = [System.Security.Cryptography.SHA1]::Create()
+    foreach ($lang in @($byLang.Keys | Sort-Object)) {
+        $dir = Get-OcrDbDir $lang
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [void][RazWordBase]::Load($dir)
+        $srcFile = Join-Path $dir 'sources.tsv'
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+        if (Test-Path -LiteralPath $srcFile) { foreach ($ln in [System.IO.File]::ReadAllLines($srcFile, $OcrDbEnc)) { $c = $ln.Split("`t"); if ($c[0] -ne '' -and -not $c[0].StartsWith('#')) { [void]$seen.Add($c[0]) } } }
+        else { [System.IO.File]::WriteAllText($srcFile, "#sha1`tfile`tadded`twords`taccents`r`n", $OcrDbEnc) }
+        $acc = ''
+        if ($lang -eq 'rum') { $acc = [regex]::Unescape('\u0103\u00E2\u00EE\u0219\u021B\u0102\u00C2\u00CE\u0218\u021A') }
+        $added = 0; $wordsAdded = [long]0
+        foreach ($f in $byLang[$lang]) {
+            Wait-Ui 1
+            $nm = [System.IO.Path]::GetFileName($f)
+            $txt = ''
+            try { $txt = [string](Get-SubTextFix $f $lang).Text } catch { }
+            if ($txt -eq '') { $skip.Add(($nm + ': ' + (T 'could not be read'))); continue }
+            $h = [System.BitConverter]::ToString($sha.ComputeHash($OcrDbEnc.GetBytes(([regex]::Replace($txt, '\s+', ' ')).Trim()))).Replace('-', '')
+            if ($seen.Contains($h)) { $skip.Add(($nm + ': ' + (T 'already in the word base'))); continue }
+            $ms = [RazWordBase]::Measure($txt, $acc)
+            if ($ms[0] -lt 300) { $skip.Add(($nm + ': ' + (T 'too few words'))); continue }
+            $pct = 0; if ($ms[0] -gt 0) { $pct = [math]::Round(100.0 * $ms[1] / $ms[0]) }
+            # many Romanian SRTs online have no accents, or only a few: they would teach the plain forms
+            if ($lang -eq 'rum' -and $ms[1] -lt 0.08 * $ms[0]) { $skip.Add(($nm + ': ' + ((T 'too few accents [{0}% of the words; real Romanian text has about 20%]') -f $pct))); continue }
+            if ($ms[2] -gt [math]::Max(5, 0.002 * $ms[0])) { $warn.Add(($nm + ': ' + ((T 'looks like an OCR rip [{0} misread-looking words]; added') -f $ms[2]))) }
+            $wordsAdded += [RazWordBase]::AddText($txt)
+            $added++
+            [void]$seen.Add($h)
+            [System.IO.File]::AppendAllText($srcFile, ($h + "`t" + $nm.Replace("`t", ' ') + "`t" + (Get-Date -Format 'yyyy-MM-dd HH:mm') + "`t" + $ms[0] + "`t" + $pct + "`r`n"), $OcrDbEnc)
+        }
+        if ($added -gt 0) { [RazWordBase]::Save() }
+        [void]$sb.AppendLine(((T 'Word base [{0}]: {1} files added, {2} words; now {3} files, {4} different words, {5} word pairs.') -f $lang, $added, $wordsAdded, $seen.Count, [RazWordBase]::Words, [RazWordBase]::Pairs))
+    }
+    if ($byLang.Count -eq 0) { [void]$sb.AppendLine((T 'Nothing was added.')) }
+    if ($warn.Count -gt 0) { [void]$sb.AppendLine(''); foreach ($x in $warn) { [void]$sb.AppendLine(('  ' + $x)) } }
+    if ($skip.Count -gt 0) {
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine((T 'Left out:'))
+        foreach ($x in $skip) { [void]$sb.AppendLine(('  ' + $x)) }
+    }
+    Show-OcrTable ($sb.ToString()) (T 'Word base')
 }
 
 # rc11: AI OCR is used when it is downloaded, unless Setup turned it off
@@ -1749,6 +2187,54 @@ function Get-OcrAiFlag {
     $c = Get-Config $G.Here
     if ([string]$c['OCR_AI'] -eq 'off') { return '0' }
     if (Test-AiOcrReady) { return '1' }
+    return '0'
+}
+
+# rc15: which readers the OCR uses, for the line under the OCR switches [Setup and updates turns them on and off]
+function Get-OcrReadersText {
+    $c = Get-Config $G.Here
+    $on = @((T 'Windows OCR')); $off = @(); $none = @()
+    $hp = Get-AiHeavyPaths
+    $hvName = 'Qwen3-VL'; if ($hp.Name -ne '') { $hvName = $hp.Name }
+    foreach ($r in @(@('OCR_AI', (Test-AiOcrReady), (T 'AI OCR [GLM-OCR]')), @('OCR_TESS', (Test-TessReady), (T 'Tesseract')), @('OCR_HEAVY', (Test-AiHeavyReady), ((T 'heavier AI [{0}]') -f $hvName)))) {
+        if (-not [bool]$r[1]) { $none += [string]$r[2] }
+        elseif ([string]$c[[string]$r[0]] -eq 'off') { $off += [string]$r[2] }
+        else { $on += [string]$r[2] }
+    }
+    $s = (T 'Readers: {0}.') -f ($on -join ', ')
+    if ($off.Count -gt 0) { $s += ' ' + ((T 'Turned off: {0}.') -f ($off -join ', ')) }
+    if ($none.Count -gt 0) { $s += ' ' + ((T 'Not downloaded: {0}.') -f ($none -join ', ')) }
+    return $s
+}
+
+# rc15: the OCR run's steps [the helper writes stage.txt in its folder] in the log under the OCR buttons
+function Update-OcrLog([string]$dir) {
+    try {
+        $f = Join-Path $dir 'stage.txt'
+        if (-not (Test-Path -LiteralPath $f)) { return }
+        $txt = [System.IO.File]::ReadAllText($f, [System.Text.Encoding]::UTF8).TrimEnd()
+        if ($txt -ne '' -and $txt -cne [string]$G.tbSubOcrLog.Text) { $G.tbSubOcrLog.Text = $txt; $G.tbSubOcrLog.ScrollToEnd() }
+    }
+    catch { }
+}
+
+function Start-OcrLog([string]$what) {
+    $G.tbSubOcrLog.Text = $what
+    $G.tbSubOcrLog.ClearValue([System.Windows.Controls.Control]::ForegroundProperty)
+}
+
+# rc13: Tesseract and the heavier AI, the same way [used when downloaded, unless turned off]
+function Get-OcrTessFlag {
+    $c = Get-Config $G.Here
+    if ([string]$c['OCR_TESS'] -eq 'off') { return '0' }
+    if (Test-TessReady) { return '1' }
+    return '0'
+}
+
+function Get-OcrHeavyFlag {
+    $c = Get-Config $G.Here
+    if ([string]$c['OCR_HEAVY'] -eq 'off') { return '0' }
+    if (Test-AiHeavyReady) { return '1' }
     return '0'
 }
 
@@ -1793,7 +2279,7 @@ function Save-SubSrt {
     if (-not (Test-Path -LiteralPath $psExe)) { $psExe = 'powershell.exe' }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $psExe
-    $psi.Arguments = (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $AppRoot 'av1_helper.ps1'), '-Mode', 'ocr', '-Source', [string]$it.Path, '-OcrTracks', ([string]$k + ':' + [string]$t.Lang), '-OcrDir', $dir, '-OcrAi', $aiFlag) | ForEach-Object { Quote-Arg $_ }) -join ' '
+    $psi.Arguments = (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $AppRoot 'av1_helper.ps1'), '-Mode', 'ocr', '-Source', [string]$it.Path, '-OcrTracks', ([string]$k + ':' + [string]$t.Lang), '-OcrDir', $dir, '-OcrAi', $aiFlag, '-OcrFixes', (Get-Choice 'ocr_fixes' ([string]$it.OcrFixes)), '-OcrWords', (Get-Choice 'ocr_words' ([string]$it.OcrWords)), '-OcrInk', (Get-Choice 'ocr_ink' ([string]$it.OcrInk)), '-OcrTess', (Get-OcrTessFlag), '-OcrHeavy', (Get-OcrHeavyFlag)) | ForEach-Object { Quote-Arg $_ }) -join ' '
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.RedirectStandardError = $true
@@ -1810,9 +2296,10 @@ function Save-SubSrt {
         $outTask = $p.StandardOutput.ReadToEndAsync()
         $pf = Join-Path $dir ('prog_' + $k + '.txt')
         $G.btnSubOcrNow.Content = (T 'Starting... [press to stop]')
+        Start-OcrLog (T 'Starting...')
         while (-not $p.HasExited) {
-            Pump-Ui
-            Start-Sleep -Milliseconds 150
+            Wait-Ui 150
+            Update-OcrLog $dir
             try {
                 if (Test-Path -LiteralPath $pf) {
                     $pr = ([System.IO.File]::ReadAllText($pf)).Trim().Split('|')
@@ -1821,6 +2308,7 @@ function Save-SubSrt {
             }
             catch { }
         }
+        Update-OcrLog $dir
         $sf = Join-Path $dir ('sub_' + $k + '.txt')
         $srt = Join-Path $dir ('sub_' + $k + '.srt')
         if ($G.SrtStop) { $msg = (T 'Stopped. Nothing was saved.') }
@@ -1863,7 +2351,7 @@ function Save-SubSrt {
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
     }
     if ($review -ne '') {
-        if ((Show-Ask 'Read to SRT now' $msg @('Show the lines', 'OK')) -eq 'Show the lines') { Show-OcrTable $review (T 'Read to SRT now: every line, as read and as fixed') }
+        if ((Show-Ask 'Read to SRT now' $msg @('Show the lines', 'OK')) -eq 'Show the lines') { Show-OcrTable $review (T 'Read to SRT now: every line, as read and as fixed') (Get-OcrInfo $it $t 'full') }
     }
     else { Gui-Msg $msg }
 }
@@ -2841,6 +3329,23 @@ function Show-About {
     }
 }
 
+# 1.2.1: release notes are Markdown on GitHub; the update question shows them as plain text [headings as
+# lines, bullets as dots, no ** or `, a link as its text, tables left out]
+function ConvertTo-PlainNotes([string]$md) {
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($ln in ($md -replace "`r", '') -split "`n") {
+        $t = $ln.TrimEnd()
+        if ($t -match '^\s*\|') { continue }
+        $t = $t -replace '^\s{0,3}#{1,6}\s*', ''
+        $t = $t -replace '^(\s*)[\*\-\+]\s+', ('$1' + [char]0x2022 + ' ')
+        $t = $t -replace '\*\*|__|`', ''
+        $t = $t -replace '\[([^\]]+)\]\([^\)]+\)', '$1'
+        if ($t -eq '' -and $out.Count -gt 0 -and $out[$out.Count - 1] -eq '') { continue }
+        $out.Add($t)
+    }
+    return (($out -join "`n").Trim())
+}
+
 function Get-AppUpdate {
     if ($AppRepo -eq '') { return '' }
     try {
@@ -2865,10 +3370,10 @@ function Update-App {
         $asset = $null
         foreach ($a in @($rel.assets)) { if ([string]$a.name -match '(?i)\.zip$') { $asset = $a; break } }
         if ($null -eq $asset) { throw 'The release has no .zip file attached.' }
-        $notes = ([string]$rel.body).Trim()
+        $notes = ConvertTo-PlainNotes ([string]$rel.body)
         if ($notes.Length -gt 1500) { $notes = $notes.Substring(0, 1500) + ' ...' }
         if ($notes -eq '') { $notes = '[no release notes]' }
-        $ans = Show-Ask ('Update to ' + $ver) ("What is new:`n`n" + $notes + "`n`nThe program closes, updates itself and opens again. Your encoders, VapourSynth, grain tables, settings, queue and your own profiles stay. A backup of the old version goes into the _update_backup folder.") @('Update', 'Cancel')
+        $ans = Show-Ask ('Update to ' + $ver) ("What is new:`n`n" + $notes + "`n`nThe program closes, updates itself and opens again. Your encoders, VapourSynth, AI OCR, grain tables, settings, queue and your own profiles stay. A backup of the old version goes into the _update_backup folder.") @('Update', 'Cancel')
         if ($ans -ne 'Update') { return }
         $tmp = Join-Path $env:TEMP ('av1me_update_' + (Get-Random))
         New-Item -ItemType Directory -Force -Path $tmp | Out-Null
@@ -2894,9 +3399,9 @@ function Update-App {
             ':wait',
             ('tasklist /fi "PID eq {0}" 2>nul | find "{0}" >nul && (timeout /t 1 /nobreak >nul & goto :wait)' -f $PID),
             'echo Backing up the current version...',
-            ('robocopy "{0}" "{1}" /E /XD bin vs ai logs tables _work _update_backup /XF av1_config.ini queue.json /NFL /NDL /NJH /NJS >nul' -f $G.Here, $bk),
+            ('robocopy "{0}" "{1}" /E /XD bin vs ai tess ocr_learn logs tables _work _update_backup /XF av1_config.ini queue.json /NFL /NDL /NJH /NJS >nul' -f $G.Here, $bk),
             'echo Copying the new version...',
-            ('robocopy "{0}" "{1}" /E /XD bin vs logs _work /XF av1_config.ini queue.json *.tbl /NFL /NDL /NJH /NJS' -f $root, $G.Here),
+            ('robocopy "{0}" "{1}" /E /XD bin vs ai tess logs _work ocr_learn /XF av1_config.ini queue.json *.tbl /NFL /NDL /NJH /NJS' -f $root, $G.Here),
             'if errorlevel 8 goto :failed',
             'echo Done.',
             ('start "" "{0}"' -f (Join-Path $G.Here 'RazAV1.cmd')),
@@ -3513,6 +4018,10 @@ function Show-Details {
         $G.cbSubOcr.SelectedIndex = [math]::Max(0, [array]::IndexOf([string[]]$Choices.sub_ocr.Values, [string]$it.SubOcr))
         $G.btnSubOcrTest.IsEnabled = ($sel.Count -eq 1)
         $G.btnSubOcrNow.IsEnabled = ($sel.Count -eq 1)
+        $G.chkSubOcrLearn.IsChecked = ([string]$it.OcrLearn -eq '1')
+        $G.chkSubOcrFixes.IsChecked = ([string]$it.OcrFixes -eq '1')
+        $G.chkSubOcrWords.IsChecked = ([string]$it.OcrWords -eq '1')
+        $G.chkSubOcrInk.IsChecked = ([string]$it.OcrInk -ne '0')
     }
     finally {
         $G.Loading = $false
@@ -3662,6 +4171,8 @@ function Write-JobFiles($items, [bool]$analyse) {
         # 1.2.0: the list settings from the one table [$ItemChoices]
         foreach ($ic in $ItemChoices) { $f.Add('set "PF_' + $ic.Key + '=' + [string]$it.($ic.Prop) + '"') }
         $f.Add('set "OCR_AI=' + (Get-OcrAiFlag) + '"')
+        $f.Add('set "OCR_TESS=' + (Get-OcrTessFlag) + '"')
+        $f.Add('set "OCR_HEAVY=' + (Get-OcrHeavyFlag) + '"')
         # 1.1: auto = measure the film's grain; fixed = the film-relative plan. The strength always travels.
         if ($it.KnlmAuto -eq '1') { $f.Add('set "PF_knlm_h=auto"') } else { $f.Add('set "PF_knlm_h=fixed"') }
         $f.Add('set "PF_knlm_scale=' + ([double]$it.KnlmScale).ToString('0.0##', $inv) + '"')
@@ -5081,6 +5592,8 @@ $AppDefs = @(
     @{ N = 'cbAppAudLoud'; K = 'DEF_AUDIO_LOUDNESS'; T = 'list'; V = $AudLouds; L = $AudLoudNames }
     @{ N = 'cbAppAudDialog'; K = 'DEF_AUDIO_DIALOGUE'; T = 'list'; V = $AudDialogs; L = $AudDialogNames }
     @{ N = 'chkAppAiOcr'; K = 'OCR_AI'; T = 'check'; On = 'auto'; Off = 'off' }
+    @{ N = 'chkAppTess'; K = 'OCR_TESS'; T = 'check'; On = 'auto'; Off = 'off' }
+    @{ N = 'chkAppAiHeavy'; K = 'OCR_HEAVY'; T = 'check'; On = 'auto'; Off = 'off' }
     @{ N = 'tbAppOutDir'; K = 'DEF_OUT_DIR'; T = 'dir' }
     @{ N = 'tbAppOutName'; K = 'DEF_OUT_NAME'; T = 'name' }
     @{ N = 'cbAppOutExists'; K = 'DEF_OUT_EXISTS'; T = 'combo'; C = 'out_exists'; L = @('Add a number', 'Skip the file', 'Replace it') }
@@ -5160,7 +5673,7 @@ function Fill-AppDefaults {
                 default { $c.Text = $v }
             }
         }
-        if (Test-AiOcrReady) { $G.txtAppAiOcr.Text = (T 'AI OCR is downloaded.') } else { $G.txtAppAiOcr.Text = (T 'AI OCR is not downloaded [optional, 1.4 GB]: Setup and updates > AI OCR.') }
+        $G.txtAppAiOcr.Text = Get-OcrReadersText
     }
     finally { $G.AppDefLoading = $false }
 }
@@ -5346,7 +5859,7 @@ function Start-Gui {
             'cbResize', 'tbTune', 'tbVboost', 'tbFilmGrain', 'btnSaveProfile', 'cbGrainIso', 'cbGrainStr', 'chkSceneKf', 'cbSceneCrf',
             'tabDetails', 'tabVideo', 'tabGrain', 'tabAudio', 'tabSubs', 'tabAdv', 'btnResetVideo', 'btnResetGrain', 'btnResetAdv',
             'spKnlm', 'chkKnlmAuto', 'chkProtect', 'chkSkin', 'chkLowLight', 'cbGrainShape', 'cbGrainColor', 'cbKnlmRemove', 'cbKnlmAdapt', 'cbKnlmScale', 'cbKnlmD', 'cbKnlmA', 'chkDarkTune',
-            'btnSubToggle', 'btnSubUp', 'btnSubDown', 'btnSubAdd', 'btnSubConvert', 'btnSubRefresh', 'cbSubDefault', 'cbSubOcr', 'btnSubOcrTest', 'btnSubOcrNow',
+            'btnSubToggle', 'btnSubUp', 'btnSubDown', 'btnSubAdd', 'btnSubConvert', 'btnSubRefresh', 'cbSubDefault', 'cbSubOcr', 'btnSubOcrTest', 'btnSubOcrNow', 'chkSubOcrLearn', 'chkSubOcrFixes', 'btnSubOcrHist', 'chkSubOcrWords', 'btnSubWords', 'chkSubOcrInk',
             'tabOutput', 'tabSource', 'tabCommand', 'cbOutWhere', 'dpOutDir', 'btnOutBrowse', 'tbOutDir', 'tbOutName', 'txtOutPreview', 'cbOutExists',
             'btnResetOutput', 'tbSrcInfo', 'btnCopyCmd', 'tbCmd', 'cbCrfPick', 'cbAudFormat', 'spAudOpus', 'cbAudChannels', 'tbAudKbps', 'chkAudNorm', 'cbAudLoud', 'cbAudDialog', 'txtAudNote', 'btnResetAudio', 'txtProfileSum',
             'txtWarn', 'cbSimpleQ', 'tabPages', 'tabFiles', 'tabEncoding', 'bdStrip', 'txtStrip', 'txtStripPct', 'pbStrip', 'hdrFiles', 'hdrEncoding', 'btnSimple', 'btnHistory', 'btnAbout', 'btnUp', 'btnDown', 'btnOpenOut', 'btnPlayOut', 'btnDiag',
@@ -5357,7 +5870,7 @@ function Start-Gui {
             'pgVideoBody', 'pgGrainBody', 'pgAudioBody', 'pgSubsBody', 'pgOutputBody', 'pgAdvBody', 'tabPgAdv', 'tabApp', 'bdAppSettings',
             'bdRailVideo', 'bdRailGrain', 'bdRailAudio', 'bdRailSubs', 'bdRailOutput', 'bdRailAdv', 'dpRail', 'lbRail', 'txtRail',
             'cbAppDefProfile', 'cbAppHwDec', 'cbAppParallel', 'cbAppDefCrop', 'chkAppQuality', 'tbAppDevice', 'tbAppLang', 'cbAppAudFormat',
-            'cbAppAudCh', 'chkAppAudNorm', 'cbAppAudLoud', 'cbAppAudDialog', 'chkAppAiOcr', 'txtAppAiOcr', 'btnAppSetup', 'tbAppOutDir',
+            'cbAppAudCh', 'chkAppAudNorm', 'cbAppAudLoud', 'cbAppAudDialog', 'chkAppAiOcr', 'chkAppTess', 'chkAppAiHeavy', 'txtAppAiOcr', 'btnAppSetup', 'tbSubOcrLog', 'tbAppOutDir',
             'tbAppOutName', 'cbAppOutExists')) {
         $G[$n] = $G.Win.FindName($n)
         if ($null -eq $G[$n]) { throw ('The window layout has no element named ' + $n) }
@@ -5841,6 +6354,12 @@ function Start-Gui {
             Edit-Selected { param($it) $it.SubOcr = $v }
         })
     $G.btnSubOcrTest.Add_Click({ Test-SubOcr })
+    $G.chkSubOcrLearn.Add_Click({ $v = '0'; if ([bool]$G.chkSubOcrLearn.IsChecked) { $v = '1' }; Edit-Selected { param($it) $it.OcrLearn = $v } })
+    $G.chkSubOcrFixes.Add_Click({ $v = '0'; if ([bool]$G.chkSubOcrFixes.IsChecked) { $v = '1' }; Edit-Selected { param($it) $it.OcrFixes = $v } })
+    $G.btnSubOcrHist.Add_Click({ Show-OcrHistory })
+    $G.chkSubOcrWords.Add_Click({ $v = '0'; if ([bool]$G.chkSubOcrWords.IsChecked) { $v = '1' }; Edit-Selected { param($it) $it.OcrWords = $v } })
+    $G.chkSubOcrInk.Add_Click({ $v = '0'; if ([bool]$G.chkSubOcrInk.IsChecked) { $v = '1' }; Edit-Selected { param($it) $it.OcrInk = $v } })
+    $G.btnSubWords.Add_Click({ Add-WordBase })
     $G.btnSubOcrNow.Add_Click({ Save-SubSrt })
     $G.btnSubRefresh.Add_Click({ Refresh-SideSubs })
     $G.btnSubAdd.Add_Click({ Add-SubFiles })

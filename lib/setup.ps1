@@ -584,6 +584,49 @@ function Install-AiOcr {
     Setup-Log $m
 }
 
+# rc13: Tesseract OCR [optional third reader]: the newest official Windows build [github.com/tesseract-ocr]
+# into tess, and the best models of the common subtitle languages into tess\best
+function Get-LatestTess {
+    $r = Get-WebJson 'https://api.github.com/repos/tesseract-ocr/tesseract/releases/latest'
+    foreach ($a in @($r.assets)) {
+        if ([string]$a.name -match '^tesseract-ocr-w64-setup-.*\.exe$') { return (New-Object PSObject -Property @{ Name = [string]$a.name; Url = [string]$a.browser_download_url; Tag = [string]$r.tag_name }) }
+    }
+    throw 'The newest Tesseract release has no Windows installer.'
+}
+
+function Install-Tess {
+    Assert-FreeSpace $G.Here 1.0 'Tesseract'
+    $rel = Get-LatestTess
+    $env:AV1_TS_URL = $rel.Url
+    $env:AV1_TS_TAG = $rel.Tag
+    $env:AV1_TS_LANGS = 'eng ron fra deu spa ita por pol rus'
+    $m = Invoke-SetupCmd 'tess'
+    Set-ConfigValue 'TESS_BUILD' $rel.Tag
+    Setup-Log $m
+}
+
+# rc13: the heavier AI [optional]: Qwen3-VL by Alibaba's Qwen team [Apache 2.0], 8B on a graphics card with
+# 9 GB or more, 4B from 5 GB; llama.cpp too when it is not there yet
+function Install-AiHeavy {
+    $gb = Get-GpuMemGB
+    if ($gb -lt 5) { throw ('The heavier AI needs a graphics card with 5 GB of memory or more; this PC has ' + $gb + ' GB.') }
+    $sz = '4B'; $size = '3 GB'; if ($gb -ge 9) { $sz = '8B'; $size = '5.8 GB' }
+    Assert-FreeSpace $G.Here 8.0 'Heavier AI'
+    $env:AV1_HV_REPO = 'Qwen3-VL-' + $sz + '-Instruct-GGUF'
+    $env:AV1_HV_FILE = 'Qwen3VL-' + $sz + '-Instruct-Q4_K_M.gguf'
+    $env:AV1_HV_PROJ = 'mmproj-Qwen3VL-' + $sz + '-Instruct-Q8_0.gguf'
+    $env:AV1_HV_NAME = 'Qwen3-VL ' + $sz + ' [' + $size + ']'
+    $env:AV1_AI_URL = ''
+    if (-not (Test-Path -LiteralPath (Join-Path $G.Here 'ai\llama\llama-server.exe'))) {
+        $rel = Get-LatestLlama
+        $env:AV1_AI_URL = $rel.Url; $env:AV1_AI_TAG = $rel.Tag
+        Set-ConfigValue 'AI_OCR_BUILD' $rel.Tag
+    }
+    $m = Invoke-SetupCmd 'heavy'
+    Set-ConfigValue 'AI_HEAVY' $sz
+    Setup-Log $m
+}
+
 function Install-VapourSynth {
     $tag = 'R82'
     try { $tag = (Get-LatestVs).Tag } catch { Setup-Log ('VapourSynth: could not read the newest version, using R82. ' + $_.Exception.Message) }
@@ -812,7 +855,18 @@ function Restore-Backup([string]$what, [string]$destDir = 'bin') {
 function Get-ComponentStatus {
     $raw = Get-Config $G.Here
     $b = Get-Bundle $G.Here
-    $o = New-Object PSObject -Property @{ Ffmpeg = ''; Vs = ''; Svt = ''; Ess = ''; Hdr = ''; Tables = ''; Ai = ''; Complete = $false }
+    $o = New-Object PSObject -Property @{ Ffmpeg = ''; Vs = ''; Svt = ''; Ess = ''; Hdr = ''; Tables = ''; Ai = ''; Tess = ''; Heavy = ''; Complete = $false }
+    if (Test-TessReady) {
+        $o.Tess = 'In tess: Tesseract ' + [string]$raw['TESS_BUILD']
+        if ([string]$raw['OCR_TESS'] -eq 'off') { $o.Tess += ', turned off' } else { $o.Tess += ', used for subtitle OCR' }
+    }
+    else { $o.Tess = 'Not downloaded [optional]' }
+    $hp = Get-AiHeavyPaths
+    if ($hp.Model -ne '') {
+        $o.Heavy = 'In ai: ' + $hp.Name
+        if ([string]$raw['OCR_HEAVY'] -eq 'off') { $o.Heavy += ', turned off' } else { $o.Heavy += ', used for subtitle OCR' }
+    }
+    else { $o.Heavy = 'Not downloaded [optional]' }
     if (Test-AiOcrReady) {
         $o.Ai = 'In ai: GLM-OCR Q8 + llama.cpp ' + [string]$raw['AI_OCR_BUILD'] + ' [Vulkan]'
         if ([string]$raw['OCR_AI'] -eq 'off') { $o.Ai += ', turned off' } else { $o.Ai += ', used for subtitle OCR' }
@@ -875,8 +929,8 @@ function Get-Updates {
 $SetupXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Setup and updates" Width="780" SizeToContent="Height" MaxHeight="960" WindowStartupLocation="CenterOwner"
-        Background="#000000" Foreground="#D6DAE1" FontFamily="Segoe UI" FontSize="13" ResizeMode="NoResize">
+        Title="Setup and updates" Width="780" MinWidth="560" MinHeight="360" SizeToContent="Height" MaxHeight="960" WindowStartupLocation="CenterOwner"
+        Background="#000000" Foreground="#D6DAE1" FontFamily="Segoe UI" FontSize="13" ResizeMode="CanResize">
   <Window.Resources>
 {{RES}}
   </Window.Resources>
@@ -906,6 +960,14 @@ $SetupXaml = @'
     <TextBlock Style="{StaticResource Head}" Text="AI OCR  [optional: GLM-OCR by Z.ai + llama.cpp for the GPU, 1.4 GB, both MIT]"/>
     <DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><CheckBox x:Name="chkAiUse" Content="Use it" VerticalAlignment="Center" Margin="8,0,0,0" ToolTip="Read every picture subtitle a second time with the AI and use its read where the check agrees."/><Button x:Name="btnAiGet" Content="Download / update" Margin="8,0,0,0"/></StackPanel><TextBlock x:Name="txtAiSet" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel>
     <TextBlock Foreground="#8A919C" TextWrapping="Wrap" Margin="0,6,0,0" Text="For subtitle OCR. A small AI reads each subtitle a second time on the GPU [AMD, NVIDIA or Intel, through Vulkan]. Its text is used only when it fits ours and the picture: it can fix letters and fill in a word Windows OCR left out, but a line it changes too much keeps our read and is marked [?] in the log. Strongest in English; other languages are checked the same way."/>
+
+    <TextBlock Style="{StaticResource Head}" Text="TESSERACT  [optional: a third OCR reader, Apache 2.0, about 150 MB]"/>
+    <DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><CheckBox x:Name="chkTessUse" Content="Use it" VerticalAlignment="Center" Margin="8,0,0,0" ToolTip="Read the subtitles in doubt a third time with Tesseract: a word changes where two readers agree against Windows OCR."/><Button x:Name="btnTessGet" Content="Download / update" Margin="8,0,0,0"/></StackPanel><TextBlock x:Name="txtTessSet" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel>
+    <TextBlock Foreground="#8A919C" TextWrapping="Wrap" Margin="0,6,0,0" Text="The official Windows build, with the best models for English, Romanian, French, German, Spanish, Italian, Portuguese, Polish and Russian. It reads only the subtitles in doubt [our read unsure, or the AI read other words], on the CPU. Windows may ask for permission once while it installs [unless 7-Zip is there to unpack it]."/>
+
+    <TextBlock Style="{StaticResource Head}" Text="HEAVIER AI  [optional: Qwen3-VL by Qwen, Apache 2.0, 3 to 6 GB]"/>
+    <DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><CheckBox x:Name="chkHeavyUse" Content="Use it" VerticalAlignment="Center" Margin="8,0,0,0" ToolTip="Read the subtitles in doubt again with the heavier AI, in place of GLM-OCR's read for those lines."/><Button x:Name="btnHeavyGet" Content="Download / update" Margin="8,0,0,0"/></StackPanel><TextBlock x:Name="txtHeavySet" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel>
+    <TextBlock Foreground="#8A919C" TextWrapping="Wrap" Margin="0,6,0,0" Text="A bigger vision model that knows languages and their accents far better than GLM-OCR. It reads only the subtitles in doubt, after the main read, on the graphics card [8B with 9 GB of graphics memory or more, 4B from 5 GB; less is not enough]. Its read goes through the same check as the AI OCR."/>
 
     <TextBlock Style="{StaticResource Head}" Text="GRAIN TABLES  [by hand]"/>
     <DockPanel><Button x:Name="btnTablesOpen" DockPanel.Dock="Right" Content="Open tables folder" Margin="8,0,0,0"/><Button x:Name="btnTablesMake" DockPanel.Dock="Right" Content="Make grain tables" Margin="8,0,0,0" ToolTip="Every ISO step from 100 to 6400 for the common 1080p, 720p and 4K sizes [SDR, and HDR10/HLG for 4K]. Any other size is made automatically when an encode needs it."/><TextBlock x:Name="txtTablesSet" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel>
@@ -939,10 +1001,16 @@ function Refresh-SetupStatus {
     $G.U_txtAiSet.Text = $s.Ai
     $G.U_chkAiUse.IsEnabled = (Test-AiOcrReady)
     $G.U_chkAiUse.IsChecked = ([string](Get-Config $G.Here)['OCR_AI'] -ne 'off')
+    $G.U_txtTessSet.Text = $s.Tess
+    $G.U_chkTessUse.IsEnabled = (Test-TessReady)
+    $G.U_chkTessUse.IsChecked = ([string](Get-Config $G.Here)['OCR_TESS'] -ne 'off')
+    $G.U_txtHeavySet.Text = $s.Heavy
+    $G.U_chkHeavyUse.IsEnabled = (Test-AiHeavyReady)
+    $G.U_chkHeavyUse.IsChecked = ([string](Get-Config $G.Here)['OCR_HEAVY'] -ne 'off')
 }
 
 function Set-SetupBusy([bool]$on) {
-    foreach ($n in @('btnFf', 'btnVsSet', 'btnSvtBuild', 'btnEssBuild', 'btnHdrBuild', 'btnEssBin', 'btnHdrBin', 'btnBackEss', 'btnBackHdr', 'btnAll', 'btnCheckUpd', 'btnBackFf', 'btnBackSvt', 'btnCloseSet', 'btnAiGet')) { $G['U_' + $n].IsEnabled = -not $on }
+    foreach ($n in @('btnFf', 'btnVsSet', 'btnSvtBuild', 'btnEssBuild', 'btnHdrBuild', 'btnEssBin', 'btnHdrBin', 'btnBackEss', 'btnBackHdr', 'btnAll', 'btnCheckUpd', 'btnBackFf', 'btnBackSvt', 'btnCloseSet', 'btnAiGet', 'btnTessGet', 'btnHeavyGet')) { $G['U_' + $n].IsEnabled = -not $on }
     if (-not $on) { $G.U_txtBusy.Text = '' }
 }
 
@@ -966,7 +1034,7 @@ function Show-Setup {
     $w = Load-Xaml $SetupXaml
     $w.Owner = $G.Win
     $G.UW = $w
-    foreach ($n in @('btnFf', 'txtFf', 'btnVsSet', 'txtVsSet', 'btnSvtBuild', 'txtSvtSet', 'btnEssBuild', 'btnEssBin', 'btnBackEss', 'txtEssSet', 'btnHdrBuild', 'btnHdrBin', 'btnBackHdr', 'txtHdrSet', 'txtTools', 'btnTablesOpen', 'btnTablesMake', 'txtTablesSet', 'btnAll', 'btnCheckUpd', 'btnBackFf', 'btnBackSvt', 'btnCloseSet', 'txtBusy', 'tbLog', 'btnAiGet', 'chkAiUse', 'txtAiSet')) { $G['U_' + $n] = $w.FindName($n) }
+    foreach ($n in @('btnFf', 'txtFf', 'btnVsSet', 'txtVsSet', 'btnSvtBuild', 'txtSvtSet', 'btnEssBuild', 'btnEssBin', 'btnBackEss', 'txtEssSet', 'btnHdrBuild', 'btnHdrBin', 'btnBackHdr', 'txtHdrSet', 'txtTools', 'btnTablesOpen', 'btnTablesMake', 'txtTablesSet', 'btnAll', 'btnCheckUpd', 'btnBackFf', 'btnBackSvt', 'btnCloseSet', 'txtBusy', 'tbLog', 'btnAiGet', 'chkAiUse', 'txtAiSet', 'btnTessGet', 'chkTessUse', 'txtTessSet', 'btnHeavyGet', 'chkHeavyUse', 'txtHeavySet')) { $G['U_' + $n] = $w.FindName($n) }
     Refresh-SetupStatus
     New-Item -ItemType Directory -Force -Path (Join-Path $G.Here 'tables') | Out-Null
 
@@ -975,6 +1043,18 @@ function Show-Setup {
     $G.U_chkAiUse.Add_Click({
             $v = 'auto'; if (-not [bool]$G.U_chkAiUse.IsChecked) { $v = 'off' }
             Set-ConfigValue 'OCR_AI' $v
+            Refresh-SetupStatus
+        })
+    $G.U_btnTessGet.Add_Click({ [void](Invoke-SetupStep 'Tesseract' { Install-Tess }) })
+    $G.U_chkTessUse.Add_Click({
+            $v = 'auto'; if (-not [bool]$G.U_chkTessUse.IsChecked) { $v = 'off' }
+            Set-ConfigValue 'OCR_TESS' $v
+            Refresh-SetupStatus
+        })
+    $G.U_btnHeavyGet.Add_Click({ [void](Invoke-SetupStep 'Heavier AI' { Install-AiHeavy }) })
+    $G.U_chkHeavyUse.Add_Click({
+            $v = 'auto'; if (-not [bool]$G.U_chkHeavyUse.IsChecked) { $v = 'off' }
+            Set-ConfigValue 'OCR_HEAVY' $v
             Refresh-SetupStatus
         })
     $G.U_btnVsSet.Add_Click({ [void](Invoke-SetupStep 'VapourSynth' { Install-VapourSynth }) })

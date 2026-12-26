@@ -1641,6 +1641,8 @@ function Invoke-EngineFile($S, $J, [int]$qi) {
     $subFiles = Read-SubFiles (& $pv 'SUB_FILES')
     $subNoOcr = @(([string](& $pv 'SUB_NOOCR')).Split(',') | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
     $ocrAi = & $pv 'OCR_AI' '0'
+    $ocrTess = & $pv 'OCR_TESS' '0'
+    $ocrHeavy = & $pv 'OCR_HEAVY' '0'
     $subsText = 'dropped'
     if ($sSubs -eq '1') { $subsText = 'all tracks kept, plus font attachments' }
     if ($subSel -ne '') { $subsText = 'selected tracks kept, plus font attachments' }
@@ -1789,7 +1791,7 @@ function Invoke-EngineFile($S, $J, [int]$qi) {
                     Remove-Item -LiteralPath $ocrDir -Recurse -Force -ErrorAction SilentlyContinue
                     New-Item -ItemType Directory -Force -Path $ocrDir | Out-Null
                     [System.IO.File]::WriteAllText((Join-Path $ocrDir 'tracks.txt'), $ocrArg, $Utf8)
-                    $ocrJob = Invoke-Helper @('-Mode', 'ocr', '-Source', $input0, '-OcrTracks', $ocrArg, '-OcrDir', $ocrDir, '-OcrAi', $ocrAi) -Background
+                    $ocrJob = Invoke-Helper @('-Mode', 'ocr', '-Source', $input0, '-OcrTracks', $ocrArg, '-OcrDir', $ocrDir, '-OcrAi', $ocrAi, '-OcrFixes', (& $pc 'ocr_fixes'), '-OcrWords', (& $pc 'ocr_words'), '-OcrInk', (& $pc 'ocr_ink'), '-OcrTess', $ocrTess, '-OcrHeavy', $ocrHeavy) -Background
                     $aiTxt = ''; if ($ocrAi -eq '1') { $aiTxt = ' + AI OCR check' }
                     Out-Line ('   - Image subtitles to text started in the background [Windows OCR' + $aiTxt + ', tracks ' + (($ocrList | ForEach-Object { [string]$_ }) -join ', ') + '].')
                 }

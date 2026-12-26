@@ -1,4 +1,4 @@
-# RazAV1 1.2.0: image subtitles [Blu-ray PGS] to text [SRT]
+# RazAV1 1.2.1: image subtitles [Blu-ray PGS] to text [SRT]
 #
 # The PGS track is copied out of the film [ffmpeg, .sup], read here [every display set: when it shows,
 # when it goes, its bitmap and palette], each subtitle is turned into black text on white, enlarged 2x
@@ -582,6 +582,77 @@ public static class PgsReader
             }
         }
         return false;
+    }
+
+    // rc13: the letters of one word in the ink [x0..x1 of the rows y0..y1; only pieces whose middle lies
+    // within wx0..wx1 count]: each letter's own piece, left to right, as 7 numbers [x0, y0, x1, y1, the mark
+    // over it, the mark under it, its pixels]. Over it: 0 none, 1 a dot, 2 a breve [the cup of a-breve], 3 a
+    // circumflex [the roof of a- and i-circumflex], 4 another mark or two marks. Under it: 0 none, 1 a comma
+    // that starts below the letter [s- and t-comma; a full stop or comma after a word starts on the line and
+    // is not under a letter]. Small pieces beside the letters [punctuation, a hyphen, quotes] are left out.
+    public static int[] LetterMarks(PgsEvent ev, int y0, int y1, int x0, int x1, double wx0, double wx1)
+    {
+        List<int[]> bl = Blots(ev, x0, x1, y0, y1);
+        double bandH = Math.Max(6, y1 - y0);
+        List<int[]> body = new List<int[]>(), small = new List<int[]>();
+        foreach (int[] b in bl)
+        {
+            double cx = (b[0] + b[2]) / 2.0;
+            if (cx < wx0 || cx > wx1) continue;
+            int w = b[2] - b[0] + 1, h = b[3] - b[1] + 1;
+            if (h <= bandH * 0.3 && w <= bandH * 0.55) small.Add(b); else body.Add(b);
+        }
+        int n = body.Count;
+        int[] res = new int[n * 7];
+        for (int i = 0; i < n; i++)
+        {
+            int[] b = body[i];
+            res[i * 7] = b[0]; res[i * 7 + 1] = b[1]; res[i * 7 + 2] = b[2]; res[i * 7 + 3] = b[3]; res[i * 7 + 6] = b[4];
+        }
+        foreach (int[] m in small)
+        {
+            double cx = (m[0] + m[2]) / 2.0;
+            int at = -1;
+            for (int i = 0; i < n; i++)
+            {
+                int[] b = body[i];
+                double bw = b[2] - b[0] + 1;
+                if (cx >= b[0] + bw * 0.12 && cx <= b[2] - bw * 0.12) { at = i; break; }
+            }
+            if (at < 0) continue;
+            int[] bb = body[at];
+            int mh = m[3] - m[1] + 1, mw = m[2] - m[0] + 1;
+            if (m[3] < bb[1])
+            {
+                int k = MarkShape(ev, m);
+                res[at * 7 + 4] = (res[at * 7 + 4] == 0) ? k : 4;
+            }
+            else if (m[1] > bb[3] && mh >= 2 && mh >= mw * 0.7) res[at * 7 + 5] = 1;
+        }
+        return res;
+    }
+
+    // rc13: a small mark over a letter: 1 a dot [about as wide as it is high], 2 a breve [its middle lower than
+    // its ends: a cup], 3 a circumflex [its middle higher than its ends: a roof], 4 neither
+    static int MarkShape(PgsEvent ev, int[] m)
+    {
+        int w = m[2] - m[0] + 1, h = m[3] - m[1] + 1;
+        if (w <= h * 1.4) return 1;
+        double edge = 0, mid = 0; int ne = 0, nm = 0;
+        for (int x = m[0]; x <= m[2]; x++)
+        {
+            int top = -1;
+            for (int y = m[1]; y <= m[3]; y++) { if (ev.Ink[y * ev.W + x] > 96) { top = y - m[1]; break; } }
+            if (top < 0) continue;
+            double f = (x - m[0] + 0.5) / w;
+            if (f < 0.3 || f > 0.7) { edge += top; ne++; }
+            else if (f > 0.38 && f < 0.62) { mid += top; nm++; }
+        }
+        if (ne == 0 || nm == 0) return 4;
+        edge /= ne; mid /= nm;
+        if (mid - edge >= Math.Max(1.0, h * 0.25)) return 2;
+        if (edge - mid >= Math.Max(1.0, h * 0.25)) return 3;
+        return 4;
     }
 
     // A dot on the line [.], a comma [,] or neither [""]
@@ -1169,8 +1240,15 @@ $OcrSwaps2 = @(@('rn', 'n'), @('l', 'i'), @('i', 'l'), @('n', 'h'), @('h', 'n'),
 # a sentence too ["Bubble Yunm" -> "Bubble Yum"], and toward a word the film uses often ["carne" -> "came"]
 $OcrShapeSwaps = @(@('rn', 'm'), @('nn', 'm'), @('nm', 'm'), @('cl', 'd'), @('vv', 'w'), @('ii', 'u'), @('li', 'h'))
 
+# rc3, Romanian: the most common slip is a lost accent [t for \u021B, s for \u0219: "Ati" -> "A\u021Bi", "multi" ->
+# "mul\u021Bi"], tried first; the rare tier [c/e, n/u, l/i...] is left out, it made "biometric" "biometrie",
+# "and" "aud" and "-ul" "-ui"
+$OcrSwapsRo = @(@('t', [string][char]0x021B), @('s', [string][char]0x0219), @('T', [string][char]0x021A), @('S', [string][char]0x0218), @('a', [string][char]0x0103), @('a', [string][char]0x00E2), @('i', [string][char]0x00EE), @('I', [string][char]0x00CE), @('A', [string][char]0x0102))
+
 function Find-SwapWord([string]$w, [bool]$cap = $false) {
-    foreach ($tier in @(, $OcrSwaps1) + @(, $OcrSwaps2)) {
+    $tiers = @(, $OcrSwaps1) + @(, $OcrSwaps2)
+    if ($script:OcrLang -eq 'ro') { $tiers = @(, $OcrSwapsRo) + @(, $OcrSwaps1) }
+    foreach ($tier in $tiers) {
         $found = @{}
         foreach ($sw in $tier) {
             $a = $sw[0]; $b = $sw[1]
@@ -1207,16 +1285,55 @@ function Find-ShapeSwap([string]$w, $ok = $null) {
     return ''
 }
 
-$OcrKeepCaps = @('OK', 'TV', 'US', 'UK', 'AM', 'PM', 'DJ', 'ID', 'IQ', 'CD', 'DVD', 'CIA', 'FBI', 'NYC', 'LA', 'VIP', 'CEO', 'GPS', 'ATM', 'USA', 'EU', 'UN', 'OMG', 'LOL', 'MI', 'DNA', 'ER', 'IT', 'PC', 'AI', 'NSA', 'KGB', 'MRI', 'SUV', 'BBC', 'CNN', 'NBA', 'NFL', 'RAF', 'SOS', 'HQ', 'GI', 'MP', 'PR', 'RV', 'UFO', 'WWE', 'BC', 'AD', 'II', 'III', 'IV', 'VI', 'VII', 'IX', 'XI', 'XV', 'XX')
+$OcrKeepCaps = @('OK', 'TV', 'US', 'UK', 'AM', 'PM', 'DJ', 'ID', 'IQ', 'CD', 'DVD', 'CIA', 'FBI', 'NYC', 'LA', 'VIP', 'CEO', 'GPS', 'ATM', 'USA', 'EU', 'UN', 'OMG', 'LOL', 'MI', 'DNA', 'ER', 'IT', 'PC', 'AI', 'NSA', 'KGB', 'MRI', 'SUV', 'BBC', 'CNN', 'NBA', 'NFL', 'RAF', 'SOS', 'HQ', 'GI', 'MP', 'PR', 'RV', 'UFO', 'WWE', 'BC', 'AD', 'STD', 'DUI', 'DOA', 'ETA', 'IRS', 'DMV', 'DEA', 'ATF', 'RIP', 'POW', 'MIA', 'CPR', 'ICU', 'EMT', 'ATV', 'MVP', 'PTA', 'II', 'III', 'IV', 'VI', 'VII', 'IX', 'XI', 'XV', 'XX')
 
 # rc11: words checked in the dictionary. Returns @(line, unknownWords)
 #   - the end of a word: "crapl", "shitn", "crapI" before the end of the line or a new sentence are
 #     "crap!", "shit!": an exclamation mark read as l, n, I, 1 or i
 #   - a single mixed-up letter [rn/m, cl/d, l/I...] when exactly one swap makes a real word
 #   - words still not in the dictionary [and not names: capitals] count as unsure
+# rc12, Romanian: calls the dictionary does not know, left as read ["Dii, c\u0103lu\u021Bule" no longer becomes "Du"]
+$OcrRoCalls = @('dii', 'hais', ('h' + [char]0x0103 + 'is'), 'cea', 'ho', 'bre', 'aoleu', 'ptiu', 'uau', 'hopa', 'pfui', 'iaca', 'brr', 'oho', 'haha', 'hehe', 'hihi', 'mda', 'aha', 'iuhu', 'ups', 'pst', 'sst')
+
+# rc12: a line mostly in capitals [a sign, a title card: "RIPD copoi DE STRIGOI"]: its capitals stay
+function Test-CapsLine([string]$t) {
+    $ws = @([regex]::Matches($t, '\p{L}{2,}'))
+    if ($ws.Count -lt 2) { return $false }
+    $caps = @($ws | Where-Object { $_.Value -cmatch '^\p{Lu}+$' }).Count
+    # [rc16: two words, both in capitals, are a sign too: "ACUM 3-4 ZILE..."]
+    if ($ws.Count -eq 2) { return ($caps -eq 2) }
+    return ($caps * 2 -gt $ws.Count)
+}
+
+# rc17: a speaker's name in capitals before a colon at the start of a line [SDH: "NICK:", "WOMAN ON PA:",
+# "OFFICER 2:"]: where it ends, or 0
+$OcrLabelRx = '^\s*(?:-\s*)?(?=[^:\n]*\p{Lu}[^:\n]*\p{Lu})[\p{Lu}0-9][\p{Lu}0-9 .''\u2019&-]*:'
+function Get-LabelEnd([string]$line) {
+    $lm = [regex]::Match($line, $OcrLabelRx)
+    if ($lm.Success) { return ($lm.Index + $lm.Length) }
+    return 0
+}
+# rc17: words people say that the dictionary does not know; they do not make a line unsure
+$OcrSlang = @('gotta', 'gonna', 'wanna', 'kinda', 'sorta', 'lemme', 'gimme', 'dunno', 'outta', 'betcha', 'gotcha', 'ya', 'yep', 'yup', 'nope', 'nah', 'whoo', 'whoa', 'woo', 'hoo', 'boo', 'ooh', 'aah', 'ahh', 'mmm', 'hmm', 'shh', 'psst', 'huh', 'em', 'ain''t', 'y''all', 'c''mon', 'okay', 'uh', 'um', 'mm', 'hmm', 'yo')
+
 function Repair-Words([string]$t, [bool]$normalCase = $false) {
     if (-not [WordCheck]::Ready) { return @($t, 0) }
     $unknown = 0
+    $labelEnd = Get-LabelEnd $t
+    # rc12, Romanian: a quote with a foreign word in it ["Better man"] is left as read [no "m\u00E2n"]
+    $foreign = @()
+    $capsLine = $false
+    if ($script:OcrLang -eq 'ro') {
+        $capsLine = (Test-CapsLine $t)
+        foreach ($qm in [regex]::Matches($t, '["\u201C\u201E]([^"\u201C\u201D\u201E]+)["\u201D]')) {
+            $fw = $false
+            foreach ($qw in [regex]::Matches($qm.Groups[1].Value, '\p{L}+')) {
+                $v = $qw.Value
+                if ($v -cmatch '^[A-Za-z]{3,}$' -and -not (Test-Word $v) -and -not ($null -ne $script:OcrNames -and $script:OcrNames.ContainsKey($v.ToLowerInvariant())) -and (Find-SwapWord $v ($v -cmatch '^\p{Lu}')) -eq '') { $fw = $true }
+            }
+            if ($fw) { $foreign += , @($qm.Index, ($qm.Index + $qm.Length)) }
+        }
+    }
     $sb = New-Object System.Text.StringBuilder
     $last = 0
     $prevW = ''
@@ -1228,15 +1345,35 @@ function Repair-Words([string]$t, [bool]$normalCase = $false) {
         $last = $end
         $new = $w
         $pw = $prevW; $prevW = $w
+        # rc17: a speaker's name stays as written ["WOMAN ON PA:", "ROY:"]
+        if ($m.Index -lt $labelEnd) { [void]$sb.Append($new); continue }
+        # rc3, Romanian: the part after a hyphen is an article or a short pronoun [whisky-ul, nu-i, s-o, l-am]:
+        # left as read
+        # [rc4: a capital I there is always l: "nu-I rogi" -> "nu-l rogi", "Ia-I!" -> "Ia-l!"]
+        if ($script:OcrLang -eq 'ro' -and $m.Index -gt 0 -and $t[$m.Index - 1] -eq '-') {
+            if ($w -ceq 'I') { $new = 'l' }
+            [void]$sb.Append($new); continue
+        }
+        if ($script:OcrLang -eq 'ro') {
+            $keep = ($OcrRoCalls -contains $w.ToLowerInvariant())
+            foreach ($fs in $foreign) { if ($m.Index -ge $fs[0] -and $m.Index -lt $fs[1]) { $keep = $true } }
+            if ($keep) { [void]$sb.Append($new); continue }
+        }
         # lower case and SHOUTED words are checked; a Capitalised word [a name?] only toward an ordinary
         # lower-case word ["Heyn" -> "Hey!", "Conne" -> "Come"], so names stay as they are
         # [only at the start of a sentence: there a capital says nothing about a name; "I'm Sean" stays]
         $pre0 = $t.Substring(0, $m.Index)
-        $sentStart = ($pre0 -match '(^|[\.!\?\u2026]\s+|^\s*-\s*|["\u201C\[\(]\s*|^\s*(-\s*)?[\u266A\s]*[\[\(][^\]\)]*[\]\)]\s+|^\s*(-\s*)?\u266A\s*)$')
+        $sentStart = ($pre0 -match '(^|[\.!\?\u2026]\s+|^\s*-\s*|["\u201C\[\(]\s*|^\s*(-\s*)?[\u266A\s]*[\[\(][^\]\)]*[\]\)]\s+|^\s*(-\s*)?\u266A\s*)$' -or ($labelEnd -gt 0 -and $pre0.Length -ge $labelEnd -and $pre0.Substring($labelEnd) -match '^\s*$'))
         # rc13: inside a [sound] or (sound) not closed yet: its opener, or ''
         $opener = ''
         $ob = ([regex]::Matches($pre0, '[\[\(]')).Count; $cb = ([regex]::Matches($pre0, '[\]\)]')).Count
         if ($ob -gt $cb) { $lastOpen = [math]::Max($pre0.LastIndexOf('['), $pre0.LastIndexOf('(')); $opener = [string]$pre0[$lastOpen] }
+        # rc18, not Romanian: words people say ['em, gotta, whoo] are left as read [no letter swaps: "Spread 'em"
+        # became "Spread 'cm"]; where a sentence starts they get a capital ["whoo!" -> "Whoo!"]
+        if ($script:OcrLang -ne 'ro' -and $OcrSlang -contains $w.ToLowerInvariant()) {
+            if ($sentStart -and $opener -eq '' -and $w -cmatch '^\p{Ll}') { $new = $w.Substring(0, 1).ToUpperInvariant() + $w.Substring(1) }
+            [void]$sb.Append($new); continue
+        }
         # rc13: mixed case ["EXCUSe", "YOU're", "It'S", "YOur"] becomes the word, capitalised as it started
         if ($w -notmatch '\d' -and $w.Length -ge 2 -and -not ($w -cmatch '^\p{Ll}[\p{Ll}''\u2019]*$') -and -not ($w -cmatch '^\p{Lu}[\p{Ll}''\u2019]*$') -and -not ($w -cmatch '^[\p{Lu}''\u2019]+$') -and -not [WordCheck]::Known($w)) {
             $lo = $w.ToLowerInvariant()
@@ -1289,19 +1426,27 @@ function Repair-Words([string]$t, [bool]$normalCase = $false) {
         }
         # rc13: a real but rare word one shape slip from a word this film uses often ["We carne here" ->
         # "We came here": carne once, came many times]
-        if ($null -ne $script:OcrFreq -and $w -cmatch '^\p{Ll}{3,}$' -and [int]$script:OcrFreq[$w] -le 1 -and (Test-Word $w)) {
+        # [rc4: not for Romanian: its words change their endings, so many real ones are used only once
+        # ["fiind" became "fund"]]
+        if ($script:OcrLang -ne 'ro' -and $null -ne $script:OcrFreq -and $w -cmatch '^\p{Ll}{3,}$' -and [int]$script:OcrFreq[$w] -le 1 -and (Test-Word $w)) {
             $c = Find-ShapeSwap $w { param($x) ([int]$script:OcrFreq[$x] -ge 3 -and (Test-Word $x)) }
             if ($c -ne '') { [void]$sb.Append($c); continue }
         }
         # rc13: two or three capitals in a line that is otherwise written normally ["NO, we're not",
         # "OH, God!", "GO."] are the ordinary word; abbreviations stay
         # [not inside a [sound]: "[pilot over PA]"]
-        if ($w -cmatch '^\p{Lu}{2,3}$' -and $opener -eq '' -and ($t -cmatch '\p{Ll}' -or $normalCase) -and $OcrKeepCaps -notcontains $w) {
+        if ($w -cmatch '^\p{Lu}{2,3}$' -and $opener -eq '' -and ($t -cmatch '\p{Ll}' -or $normalCase) -and $OcrKeepCaps -notcontains $w -and -not $capsLine) {
             $ti = $w.Substring(0, 1) + $w.Substring(1).ToLowerInvariant()
-            if ([WordCheck]::Known($ti)) { [void]$sb.Append($ti); continue }
+            # rc4, Romanian: a capital and I is a capital and l, which OCR reads as I ["EI e noul meu valet" ->
+            # "El e..."]; a small i is seldom read as I
+            if ($script:OcrLang -eq 'ro' -and $w -cmatch '^\p{Lu}I$' -and [WordCheck]::Known(($w.Substring(0, 1) + 'l').ToLowerInvariant())) { [void]$sb.Append($w.Substring(0, 1) + 'l'); continue }
+            # rc3, Romanian: only Romanian's small words ["NU" -> "Nu"]; abbreviations stay ["IP", "RMN"]
+            $tiOk = $true
+            if ($script:OcrLang -eq 'ro') { $tl = $ti.ToLowerInvariant(); $tiOk = ((Test-ShortWord $tl) -or $OcrSmallWordsRo -contains $tl) }
+            if ($tiOk -and [WordCheck]::Known($ti)) { [void]$sb.Append($ti); continue }
         }
         # rc13: a word said twice, the second time misread ["No! Ng!" -> "No! No!"]: same length, one letter off
-        if ($pw -ne '' -and $w.Length -ge 2 -and $w.Length -le 5 -and $w.Length -eq $pw.Length -and $w -notmatch '\d' -and $t.Substring(0, $m.Index) -match '[\p{L}][,!\.\?]\s+$' -and (Test-Word $pw) -and (-not (Test-Word $w) -or ($w.Length -eq 2 -and $OcrShortWords -notcontains $w.ToLowerInvariant())) -and [PgsReader]::Lev($w.ToLowerInvariant(), $pw.ToLowerInvariant()) -eq 1) {
+        if ($pw -ne '' -and $w.Length -ge 2 -and $w.Length -le 5 -and $w.Length -eq $pw.Length -and $w -notmatch '\d' -and $t.Substring(0, $m.Index) -match '[\p{L}][,!\.\?]\s+$' -and (Test-Word $pw) -and (-not (Test-Word $w) -or ($w.Length -eq 2 -and -not (Test-ShortWord $w))) -and [PgsReader]::Lev($w.ToLowerInvariant(), $pw.ToLowerInvariant()) -eq 1) {
             $rp = $pw
             if ($w -cmatch '^\p{Lu}' -and $pw -cmatch '^\p{Ll}') { $rp = $pw.Substring(0, 1).ToUpperInvariant() + $pw.Substring(1) }
             elseif ($w -cmatch '^\p{Ll}' -and $pw -cmatch '^\p{Lu}\p{Ll}*$') { $rp = $pw.ToLowerInvariant() }
@@ -1334,7 +1479,14 @@ function Repair-Words([string]$t, [bool]$normalCase = $false) {
                 $dropDot = ($rest -match '^\.\s*$')
                 $atEnd = ($rest -match '^\s*$' -or $dropDot -or $rest -match '^["\u201D\]\)]' -or $rest -match '^\s+[\p{Lu}"\u201C\[\(\-]')
                 $stemOk = $false
-                if ($w.Length -ge 3 -and $atEnd -and $w -cmatch '^(.+?)[lnI1i\|]$') {
+                # rc3, Romanian: a lost accent first ["Ati" -> "A\u021Bi", not "At!"]
+                if ($script:OcrLang -eq 'ro') {
+                    $c = Find-SwapWord $w $cap
+                    if ($c -ne '') { [void]$sb.Append($c); continue }
+                }
+                # rc3, Romanian: i and n are real last letters there [-ti, -ni], so only l, I, 1 and | can be the !
+                $bangRe = '^(.+?)[lnI1i\|]$'; if ($script:OcrLang -eq 'ro') { $bangRe = '^(.+?)[lI1\|]$' }
+                if ($w.Length -ge 3 -and $atEnd -and $w -cmatch $bangRe) {
                     $stem = $Matches[1]
                     if ($cap) { $stemOk = [WordCheck]::Known($stem.ToLowerInvariant()) } else { $stemOk = (Test-Word $stem) }
                 }
@@ -1350,7 +1502,7 @@ function Repair-Words([string]$t, [bool]$normalCase = $false) {
                 else {
                     $c = Find-SwapWord $w $cap
                     if ($c -ne '') { $new = $c }
-                    elseif ($w.Length -ge 3 -and -not $cap) { $unknown++ }
+                    elseif ($w.Length -ge 3 -and -not $cap -and $opener -eq '' -and $OcrSlang -notcontains $w.ToLowerInvariant()) { $unknown++ }
                 }
             }
         }
@@ -1370,6 +1522,16 @@ function Join-SplitWords([string]$t) {
             $a = $m.Groups[1].Value; $b = $m.Groups[2].Value
             if ($a.Length -gt 2 -and $b.Length -gt 2) { continue }
             $single = { param($x) ($x.Length -eq 1 -and @('a', 'I', 'O', 'A') -cnotcontains $x) }
+            if ($script:OcrLang -eq 'ro') {
+                # rc3, Romanian: e, o, a and i are words ["E lips\u0103", "o cale"], and a short word after or before a
+                # hyphen belongs to it ["\u0219i-o pune", "nu-i nimic", "O s-o", "s\u0103-l ucid"]
+                $single = { param($x) ($x.Length -eq 1 -and @('a', 'e', 'i', 'o', 'A', 'E', 'I', 'O') -cnotcontains $x) }
+                if ($m.Index -gt 0 -and $t[$m.Index - 1] -eq '-') { continue }
+                $endAt = $m.Index + $m.Length
+                if ($endAt -lt $t.Length -and $t[$endAt] -eq '-') { continue }
+                # rc12: "\u00EEn" before a word stays apart ["\u00EEn viata" is not "\u00EEnviata", a form of \u00EEnviat]
+                if ($a -eq ([string][char]0x00EE + 'n') -and $b.Length -ge 3) { continue }
+            }
             $aBad = ((& $single $a) -or -not (Test-Word $a))
             $bBad = ((& $single $b) -or -not (Test-Word $b))
             if (-not ($aBad -or $bBad)) { continue }
@@ -1388,15 +1550,55 @@ function Join-SplitWords([string]$t) {
 # ---- rc13: what the whole track teaches: its names and the words it always writes in lower case ----
 # rc13: a speaker or sound at the start of a line starts a sentence too ["[Nate] What?", "[sighs] Come on"],
 # and so does a music note
-$OcrSentStart = '(^\s*(-\s*)?[\u266A\s]*["\u201C\[\(]?\s*$)|(^\s*(-\s*)?[\u266A\s]*[\[\(][^\]\)]*[\]\)]\s+$)|([\.!\?\u2026]["\u201D]?\s+$)|((--|\u2014)\s*$)'
+$OcrSentStart = '(^\s*(-\s*)?[\u266A\s]*["\u201C\[\(]?\s*$)|(^\s*(-\s*)?[\u266A\s]*[\[\(][^\]\)]*[\]\)]\s+$)|([\.!\?\u2026]["\u201D]?\s+$)|((--|\u2014)\s*$)|(^\s*(-\s*)?(?=[^:]*\p{Lu}[^:]*\p{Lu})[\p{Lu}0-9][\p{Lu}0-9 .''\u2019&-]*:\s+$)'
 # rc13: calls and sounds people make: never names, however often they are capitalised ["Hey, hey"]
 $OcrInterj = @('hey', 'hi', 'hello', 'bye', 'oh', 'ooh', 'wow', 'whoa', 'yeah', 'yep', 'yes', 'no', 'nope', 'okay', 'ok', 'uh', 'um', 'ah', 'aw', 'ha', 'hah', 'huh', 'hmm', 'shh', 'psst', 'whew', 'ow', 'oops', 'mm', 'er', 'eh', 'yo')
+# 1.2.1: the track's language [ro, en...], set for each track in Invoke-Ocr. The Romanian rules below run
+# only for Romanian tracks, so English stays exactly as it was.
+$script:OcrLang = ''
+# letters that look the same as capitals and small letters, so OCR mixes up their case [c, o, s...]; for
+# Romanian also s with a comma [and the old s with a cedilla]
+function Get-CaseLetters {
+    if ($script:OcrLang -eq 'ro') { return ('cosuvwxz' + [char]0x0219 + [char]0x015F) }
+    return 'cosuvwxz'
+}
+# abbreviations that end with a full stop but do not end a sentence
+function Get-AbbrevPattern {
+    # [rc18: and letters with dots ["R.I.P.D. is not" no longer becomes "R.I.P.D. Is not"]]
+    if ($script:OcrLang -eq 'ro') { return '(\b(Mr|Mrs|Ms|Dr|St|vs|etc|dvs|dv|dl|dna|dra|dlui|dnei|prof|ing|nr|str|pag|sf|cca|jud|mun)\.|(?<!\p{L})(\p{L}\.){2,})\s+$' }
+    return '(\b(Mr|Mrs|Ms|Dr|St|vs|etc)\.|(?<!\p{L})(\p{L}\.){2,})\s+$'
+}
+
 # small words before a noun: "the victor" is not the name Victor
 $OcrDeterminers = @('the', 'a', 'an', 'this', 'that', 'my', 'your', 'his', 'her', 'our', 'their', 'its', 'every', 'no')
 
+# rc12: two or more capitalised words in a row ["Odihni\u021Bi-v\u0103 \u00CEn Pace"]
+$OcrTitleRunRx = '(?<![\p{L}])\p{Lu}\p{Ll}+(?:-\p{Ll}+)?(?:[ \t]+\p{Lu}\p{Ll}+(?:-\p{Ll}+)?)+'
+$OcrTitleWordRx = '\p{Lu}\p{Ll}+(?:-\p{Ll}+)?'
+# the runs of two words or more inside a capitalised run, in small letters
+function Get-TitleRuns([string]$line) {
+    $res = @()
+    foreach ($rm in [regex]::Matches($line, $OcrTitleRunRx)) {
+        $parts = @([regex]::Matches($rm.Value, $OcrTitleWordRx))
+        for ($a = 0; $a -lt $parts.Count - 1; $a++) {
+            for ($b = $a + 1; $b -lt $parts.Count; $b++) {
+                $key = (@($parts[$a..$b] | ForEach-Object { $_.Value.ToLowerInvariant() }) -join ' ')
+                $res += , @($key, ($rm.Index + $parts[$a].Index), ($rm.Index + $parts[$b].Index + $parts[$b].Length))
+            }
+        }
+    }
+    return , $res
+}
+
 function Learn-TrackCase([string[]]$texts) {
     $cap = @{}; $low = @{}; $title = @{}; $upper = @{}; $titleAll = @{}
+    $runs = @{}
     foreach ($t in $texts) {
+        if ($script:OcrLang -eq 'ro') {
+            $seen = @{}
+            foreach ($line in ($t -split "`n")) { foreach ($r in (Get-TitleRuns $line)) { $seen[$r[0]] = 1 } }
+            foreach ($k in $seen.Keys) { $runs[$k] = 1 + [int]$runs[$k] }
+        }
         foreach ($line in ($t -split "`n")) {
             foreach ($m in [regex]::Matches($line, "\p{L}[\p{L}'\u2019]*")) {
                 $w = $m.Value
@@ -1418,7 +1620,7 @@ function Learn-TrackCase([string[]]$texts) {
         if ($k.Length -ge 3 -and $c -ge 3 -and $c -ge 2 * $l) { $names[$k] = $k.Substring(0, 1).ToUpperInvariant() + $k.Substring(1) }
         # a small word the track writes in lower case almost always, read with a capital where the letter
         # looks the same in both cases [o, c, s, u, v, w, x, z: "back Of the room"]
-        elseif ($l -ge 3 -and $l -ge 3 * $c -and 'cosuvwxz'.Contains($k.Substring(0, 1))) { $lower[$k] = 1 }
+        elseif ($l -ge 3 -and $l -ge 3 * $c -and (Get-CaseLetters).Contains($k.Substring(0, 1))) { $lower[$k] = 1 }
     }
     # rc13: a name that mostly starts lines ["Chloe!", "Chloe, please"]: capitalised four times or more,
     # never in lower case, and not a word the dictionary knows in lower case
@@ -1433,7 +1635,7 @@ function Learn-TrackCase([string[]]$texts) {
     # short words the track writes normally many times and in capitals only now and then ["No!" / "NO!"]
     $shout = @{}
     foreach ($k in $upper.Keys) { if ($k.Length -le 4 -and [int]$title[$k] -ge 5 -and [int]$upper[$k] * 5 -le [int]$title[$k] -and $OcrKeepCaps -notcontains $k.ToUpperInvariant()) { $shout[$k] = $k.Substring(0, 1).ToUpperInvariant() + $k.Substring(1) } }
-    return @{ Names = $names; Lower = $lower; Shout = $shout }
+    return @{ Names = $names; Lower = $lower; Shout = $shout; TitleRuns = $runs }
 }
 
 # rc13: $prev is the subtitle before [a line that starts after a finished sentence may get its capital back]
@@ -1445,7 +1647,10 @@ function Apply-TrackCase([string]$t, $tc, [string]$prev = '') {
         if ($tc.Names.ContainsKey($k)) { $t = $t.Substring(0, $m.Index) + $tc.Names[$k] + $t.Substring($m.Index + $m.Length) }
     }
     if ([WordCheck]::Ready) {
-        foreach ($m in @([regex]::Matches($t, '(?<![\p{L}])([B-HJ-NP-Z]) (\p{L}{2,})(?![\p{L}])') | Sort-Object Index -Descending)) {
+        # [rc4, Romanian: not E, a word of its own: "E lips\u0103" no longer becomes "Elips\u0103"]
+        $soloRx = '(?<![\p{L}])([B-HJ-NP-Z]) (\p{L}{2,})(?![\p{L}])'
+        if ($script:OcrLang -eq 'ro') { $soloRx = '(?<![\p{L}])([B-DF-HJ-NP-Z]) (\p{L}{2,})(?![\p{L}])' }
+        foreach ($m in @([regex]::Matches($t, $soloRx) | Sort-Object Index -Descending)) {
             $j = $m.Groups[1].Value + $m.Groups[2].Value.ToLowerInvariant()
             if ([WordCheck]::Known($j.ToLowerInvariant()) -and -not [WordCheck]::Known($m.Groups[2].Value.ToLowerInvariant() + 'x')) {
                 $t = $t.Substring(0, $m.Index) + $j + $t.Substring($m.Index + $m.Length)
@@ -1465,12 +1670,46 @@ function Apply-TrackCase([string]$t, $tc, [string]$prev = '') {
         $firstLine = $false
         $prevLine = $line
         $line = [regex]::Replace($line, '^(\s*-?\s*)oh\b', '$1Oh')
+        # 1.2.1, Romanian: a line read in title case ["Ce S\u0103 \u00CEn\u021Beleg?"]: two or more capitalised words
+        # inside a sentence, all ordinary words in small letters and none a name of this film, go back to
+        # small letters
+        # rc2: only when one of them is a small word that is never part of a name [s\u0103, de, la, nu...]: a call
+        # sign or a title made of nouns stays ["Aici Zero Unu Alfa."]
+        if ($script:OcrLang -eq 'ro' -and [WordCheck]::Ready) {
+            $mids = @()
+            foreach ($tm in [regex]::Matches($line, "\p{L}[\p{L}'\u2019]*")) {
+                $tp = $line.Substring(0, $tm.Index)
+                $ts = ($tp -match $OcrSentStart)
+                if ($carry -and $tp -match '^\s*$') { $ts = $false }
+                if (-not $ts -and $tm.Value -cmatch '^\p{Lu}\p{Ll}+$') { $mids += $tm }
+            }
+            # rc12: a capitalised run the track writes in two subtitles or more is a title ["departamentul /
+            # Odihni\u021Bi-v\u0103 \u00CEn Pace", "Departamentul Odihni\u021Bi-v\u0103 \u00CEn Pace"]: its words keep their capitals
+            if ($mids.Count -ge 2 -and $null -ne $tc.TitleRuns) {
+                $spans = @((Get-TitleRuns $line) | Where-Object { [int]$tc.TitleRuns[$_[0]] -ge 2 })
+                if ($spans.Count -gt 0) { $mids = @($mids | Where-Object { $ix = $_.Index; @($spans | Where-Object { $ix -ge $_[1] -and $ix -lt $_[2] }).Count -eq 0 }) }
+            }
+            if ($mids.Count -ge 2) {
+                $allWords = $true; $smallWord = $false
+                foreach ($tm in $mids) {
+                    $tk = $tm.Value.ToLowerInvariant()
+                    if ($tc.Names.ContainsKey($tk) -or -not (Test-KnownLower $tm.Value)) { $allWords = $false }
+                    if ($OcrShortWordsRo -contains $tk -or $OcrSmallWordsRo -contains $tk) { $smallWord = $true }
+                }
+                if ($allWords -and $smallWord) {
+                    foreach ($tm in @($mids | Sort-Object Index -Descending)) { $line = $line.Substring(0, $tm.Index) + $tm.Value.ToLowerInvariant() + $line.Substring($tm.Index + $tm.Length) }
+                }
+            }
+        }
         $sb = New-Object System.Text.StringBuilder
         $last = 0
+        $lblEnd = Get-LabelEnd $line
         foreach ($m in [regex]::Matches($line, "\p{L}[\p{L}'\u2019]*")) {
             $w = $m.Value
             [void]$sb.Append($line.Substring($last, $m.Index - $last))
             $last = $m.Index + $m.Length
+            # [rc17: a speaker's name stays as written]
+            if ($m.Index -lt $lblEnd) { [void]$sb.Append($w); continue }
             $k = $w.ToLowerInvariant()
             $pre = $line.Substring(0, $m.Index)
             $start = ($pre -match $OcrSentStart)
@@ -1489,6 +1728,17 @@ function Apply-TrackCase([string]$t, $tc, [string]$prev = '') {
                 $cand = $w.Substring(0, 1) + $w.Substring(1).Replace('I', 'l')
                 if ($tc.Names.ContainsKey($cand.ToLowerInvariant()) -or (Test-Word $cand)) { $w = $cand; $k = $w.ToLowerInvariant() }
             }
+            # 1.2.1, Romanian: the first word of a subtitle that carries on the one before [it ends with a
+            # comma: "cinci," / "\u0218ase,"] read with a capital where the letter looks the same in both cases
+            if ($script:OcrLang -eq 'ro' -and $isFirst -and $pre -match '^[\u266A\s]*$' -and $prev.TrimEnd() -match ',$' -and $w -cmatch '^\p{Lu}\p{Ll}+$' -and (Get-CaseLetters).Contains($w.Substring(0, 1).ToLowerInvariant()) -and -not $tc.Names.ContainsKey($k) -and [WordCheck]::Ready -and (Test-KnownLower $w)) {
+                $w = $w.ToLowerInvariant(); $k = $w
+            }
+            # rc4, Romanian: "Ia" at the start of a line that carries on the text before it [the subtitle before
+            # ends with a small letter or a comma: "Uita\u021Bi-l pe profesorul Arnold / Ia Universitatea"] is "la"
+            # [rc5: also "La", the AI's capital there: "De ce ai renun\u021Bat / La infanteria" -> "la"]
+            if ($script:OcrLang -eq 'ro' -and ($w -ceq 'Ia' -or $w -ceq 'La') -and $pre -match '^[\u266A\s]*$' -and $after -notmatch '^-' -and (($isFirst -and $prev.TrimEnd() -match '[\p{Ll},;]$') -or (-not $isFirst -and $carry))) {
+                $w = 'la'; $k = $w
+            }
             $new = $w
             # rc13: a line's first word in lower case where a sentence starts: after a speaker or sound
             # ["[Nate] what?" -> "[Nate] What?"], after a dialogue dash, or after a finished sentence, for the
@@ -1496,16 +1746,18 @@ function Apply-TrackCase([string]$t, $tc, [string]$prev = '') {
             $capNow = $false
             if ($w -cmatch '^\p{Ll}' -and [WordCheck]::Ready -and ((Test-KnownLower $w) -or $tc.Names.ContainsKey($k))) {
                 if ($pre -match '^\s*(-\s*)?[\u266A\s]*[\[\(][^\]\)]*[\]\)]\s+$') { $capNow = $true }
-                elseif ('cosuvwxz'.Contains($w.Substring(0, 1)) -and (($pre -match '^\s*-\s*[\u266A\s]*$' -and ($afterEnd -or -not $isFirst)) -or ($pre -match '^[\u266A\s]*$' -and -not $carry -and $afterEnd))) { $capNow = $true }
+                elseif ((Get-CaseLetters).Contains($w.Substring(0, 1)) -and (($pre -match '^\s*-\s*[\u266A\s]*$' -and ($afterEnd -or -not $isFirst)) -or ($pre -match '^[\u266A\s]*$' -and -not $carry -and $afterEnd))) { $capNow = $true }
             }
             if ($capNow) { $new = $w.Substring(0, 1).ToUpperInvariant() + $w.Substring(1) }
             elseif ($w.Length -ge 3 -and $w -cmatch '^\p{Ll}' -and $tc.Names.ContainsKey($k) -and $OcrDeterminers -notcontains $prevWord) { $new = $tc.Names[$k] }
             elseif (-not $start -and -not $nextCap -and $w -cmatch '^\p{Lu}[\p{Ll}''\u2019]*$' -and ($tc.Lower.ContainsKey($k) -or @('sir', "ma'am", 'madam') -contains $k)) { $new = $k }
-            elseif ($w -cmatch '^\p{Ll}' -and $pre -match '(?<![\.])[\.!\?]\s+$' -and $pre -notmatch '\b(Mr|Mrs|Ms|Dr|St|vs|etc)\.\s+$' -and ([WordCheck]::Known($w) -or $tc.Names.ContainsKey($k))) {
+            elseif ($w -cmatch '^\p{Ll}' -and $pre -match '(?<![\.])[\.!\?]\s+$' -and $pre -notmatch (Get-AbbrevPattern) -and ([WordCheck]::Known($w) -or $tc.Names.ContainsKey($k))) {
                 # a new sentence inside a line starts with a capital [". people love me"]
                 $new = $w.Substring(0, 1).ToUpperInvariant() + $w.Substring(1)
             }
-            elseif ($w.Length -ge 3 -and $w -cmatch '^\p{Lu}\p{Ll}+$' -and -not $tc.Names.ContainsKey($k) -and [WordCheck]::Ready -and -not (Test-Word $w)) {
+            elseif ($w.Length -ge 3 -and ($script:OcrLang -ne 'ro' -or $w.Length -ge 4) -and $w -cmatch '^\p{Lu}\p{Ll}+$' -and -not $tc.Names.ContainsKey($k) -and [WordCheck]::Ready -and -not (Test-Word $w)) {
+                # [rc3, Romanian: four letters or more; the Romanian dictionary does not know English words, and
+                # "Savile Row" became "Savile Rox" after a name of the film]
                 # one letter off a name of this film ["Sanm" -> "Sam"]
                 foreach ($nk in $tc.Names.Keys) {
                     if ($k.StartsWith($nk) -or $nk.StartsWith($k)) { continue }
@@ -1523,7 +1775,8 @@ function Apply-TrackCase([string]$t, $tc, [string]$prev = '') {
                 }
             }
             # a lone capital short word the track writes normally ["NO!" -> "No!"]
-            if ($null -ne $tc.Shout -and $w -cmatch '^\p{Lu}{2,4}$' -and $tc.Shout.ContainsKey($k)) { $new = $tc.Shout[$k] }
+            # [rc12, Romanian: not on a line mostly in capitals: "TREBUIE S\u0102 SE SPELE" stays]
+            if ($null -ne $tc.Shout -and $w -cmatch '^\p{Lu}{2,4}$' -and $tc.Shout.ContainsKey($k) -and -not ($script:OcrLang -eq 'ro' -and (Test-CapsLine $line))) { $new = $tc.Shout[$k] }
             [void]$sb.Append($new + $poss)
         }
         [void]$sb.Append($line.Substring($last))
@@ -1685,6 +1938,144 @@ function Add-OcrTrace([string]$step, [string]$before, [string]$after) {
     if ($parts.Count -gt 0) { [void]$script:OcrTrace.Add($step + ': ' + ($parts -join ', ')) }
 }
 
+# 1.2.1-rc8, Romanian: words read without a comma-accent [\u021B, \u0219] that the Windows dictionary lets through,
+# because it accepts the plain forms too ["viata", "politie", "fata de mine", "le pute\u021Bi tine"]:
+#   - words that are never Romanian without the accent [a short list, and -tie / -tia / -tiei / -tiune /
+#     -tii: "situatie", "atentie"; not "martie", "chestie"]
+#   - words that are real both ways, by the words around them: "fat\u0103 de mine" -> "fa\u021B\u0103 de", "\u00EEn fata ta" ->
+#     "\u00EEn fa\u021Ba", "cei de fat\u0103" -> "de fa\u021B\u0103"; "\u00EEi tine", "pute\u021Bi tine", "tine cont" -> "\u021Bine"; "de
+#     inteligent\u0103", "la distant\u0103", "Ce coincident\u0103!" -> "-en\u021B\u0103", "-an\u021B\u0103"; "viata" -> "via\u021Ba", and "via\u021B\u0103"
+#     after o, \u00EEn, de, f\u0103r\u0103
+$RoPlainWords = @{
+    'politie' = 'poli\u021Bie'; 'politia' = 'poli\u021Bia'; 'politiei' = 'poli\u021Biei'; 'politist' = 'poli\u021Bist'; 'politisti' = 'poli\u021Bi\u0219ti'
+    'putin' = 'pu\u021Bin'; 'putina' = 'pu\u021Bin\u0103'; 'putini' = 'pu\u021Bini'; 'putinii' = 'pu\u021Binii'; 'putine' = 'pu\u021Bine'
+    'ticnit' = '\u021Bicnit'; 'ticnitul' = '\u021Bicnitul'; 'ticnita' = '\u021Bicnit\u0103'; 'ticniti' = '\u021Bicni\u021Bi'
+    'colt' = 'col\u021B'; 'coltul' = 'col\u021Bul'; 'colturi' = 'col\u021Buri'; 'colturile' = 'col\u021Burile'
+    'foite' = 'foi\u021Be'; 'fineturi' = 'fine\u021Buri'; 'fineturile' = 'fine\u021Burile'; 'fratioare' = 'fr\u0103\u021Bioare'; 'fr\u0103tioare' = 'fr\u0103\u021Bioare'
+    'influenta' = 'influen\u021Ba'; 'multumesc' = 'mul\u021Bumesc'; 'multumim' = 'mul\u021Bumim'; 'multumiri' = 'mul\u021Bumiri'
+    'multi' = 'mul\u021Bi'; 'multime' = 'mul\u021Bime'; 'cati' = 'c\u00E2\u021Bi'
+    'tinta' = '\u021Binta'; 'tintei' = '\u021Bintei'; 'tigara' = '\u021Bigar\u0103'; 'tigari' = '\u021Big\u0103ri'
+}
+$RoPlainWords0 = $RoPlainWords; $RoPlainWords = @{}
+foreach ($k in @($RoPlainWords0.Keys)) { $RoPlainWords[[regex]::Unescape($k)] = [regex]::Unescape($RoPlainWords0[$k]) }
+$RoNotTie = @('martie', 'chestie', 'chestia', 'chestiei', 'chestii', 'batiste')
+
+function Repair-RoAccents([string]$t) {
+    $cs = { param([string]$src, [string]$to) if ($src.Length -gt 0 -and [char]::IsUpper($src[0])) { return ($to.Substring(0, 1).ToUpperInvariant() + $to.Substring(1)) }; return $to }
+    $tc = [string][char]0x021B; $ac = [string][char]0x0103
+    # the plain words and endings
+    $t = [regex]::Replace($t, '(?<![\p{L}\-])[\p{L}]+(?![\p{L}])', [System.Text.RegularExpressions.MatchEvaluator] {
+            param($m)
+            $w = $m.Value; $lo = $w.ToLowerInvariant()
+            if ($w -cmatch '^\p{Lu}{2,}$') { return $w }
+            if ($RoPlainWords.ContainsKey($lo)) { return (& $cs $w $RoPlainWords[$lo]) }
+            if ($lo.Length -ge 6 -and $RoNotTie -notcontains $lo -and $lo -match '[^s]ti(e|a|ei|une|uni|unea|ii|ile|ilor)$') {
+                $nw = [regex]::Replace($w, 'ti(e|a|ei|une|uni|unea|ii|ile|ilor)$', ($tc + 'i$1'))
+                if (-not [WordCheck]::Ready -or (Test-Word $nw)) { return $nw }
+            }
+            return $w
+        })
+    # fat\u0103 / fa\u021B\u0103
+    $pron = '(?:mine|tine|el|ea|noi|voi|ei|ele|dvs|dumneavoastr\u0103|d\u00E2nsul|d\u00E2nsa|to\u021Bi|toate|cei|cele|asta|\u0103sta|\u0103la|aia|nimeni|oricine|lume|copii|ceilal\u021Bi)'
+    $t = [regex]::Replace($t, ('(?<![\p{L}])([Ff])at' + $ac + '(?=\s+de\s+' + $pron + '(?![\p{L}]))'), ('$1a' + $tc + $ac))
+    $t = [regex]::Replace($t, '(?<=(?<![\p{L}])(?:[\u00CE\u00EE]n|[Dd]in|[Dd]e)\s)([Ff])ata(?=\s+(?:mea|ta|sa|lui|ei|noastr\u0103|voastr\u0103|lor|mamei|tat\u0103lui)(?![\p{L}]))', ('$1a' + $tc + 'a'))
+    $t = [regex]::Replace($t, ('(?<=(?<![\p{L}])(?:[\u00CE\u00EE]n|[Dd]in)\s)([Ff])at' + $ac + '(?![\p{L}])'), ('$1a' + $tc + $ac))
+    $t = [regex]::Replace($t, ('(?<=(?<![\p{L}])(?:cei|cele|to\u021Bi|toate|cine)\s+de\s)([Ff])at' + $ac + '(?![\p{L}])'), ('$1a' + $tc + $ac))
+    # tine / \u021Bine
+    $t = [regex]::Replace($t, '(?<=(?<![\p{L}])(?:[\u00EE\u00CE]i|[\u00EE\u00CE]l|o|le|ne|v\u0103|te|m\u0103|[\u00EE\u00CE]\u0219i|se|[\u00EE\u00CE]\u021Bi|[\u00EE\u00CE]mi|vom|voi|va|vei|vor|pot|po\u021Bi|poate|putem|pute\u021Bi|a|mai)\s)tine(?![\p{L}])', ($tc + 'ine'))
+    $t = [regex]::Replace($t, '(?<![\p{L}])([Tt])ine(?=\s+(?:cont|minte|seama|locul|pasul|gura|m\u00E2na|eviden\u021Ba|leg\u0103tura)(?![\p{L}]))', [System.Text.RegularExpressions.MatchEvaluator] { param($m) if ($m.Groups[1].Value -ceq 'T') { return ([string][char]0x021A + 'ine') }; return ([string][char]0x021B + 'ine') })
+    $t = [regex]::Replace($t, '(?m)^([ \t]*-?[ \t]*)Tine(?=[\.!]?[ \t]*\r?$)', ('$1' + [string][char]0x021A + 'ine'))
+    # -ent\u0103 / -ant\u0103 after de, la, o, alt\u0103, mic\u0103... and "Ce ...!"
+    $t = [regex]::Replace($t, ('(?<=(?<![\p{L}])(?:de|la|o|alt\u0103|mic\u0103|mare|aceast\u0103|aceea\u0219i|cu|f\u0103r\u0103|prin|nicio|vreo|orice)\s)(\p{L}{2,}[ea]n)t' + $ac + '(?![\p{L}])'), [System.Text.RegularExpressions.MatchEvaluator] {
+            param($m)
+            $nw = $m.Groups[1].Value + [string][char]0x021B + [string][char]0x0103
+            if (-not [WordCheck]::Ready -or (Test-Word $nw)) { return $nw }
+            return $m.Value
+        })
+    $t = [regex]::Replace($t, ('(?<=(?<![\p{L}])[Cc]e\s)(\p{L}{2,}[ea]n)t' + $ac + '(?=\s*(?:[!\?\.]|are|avea|ai|a\u021Bi)(?![\p{L}]))'), [System.Text.RegularExpressions.MatchEvaluator] {
+            param($m)
+            $nw = $m.Groups[1].Value + [string][char]0x021B + [string][char]0x0103
+            if (-not [WordCheck]::Ready -or (Test-Word $nw)) { return $nw }
+            return $m.Value
+        })
+    # viata
+    # [rc16: "in viata de dincolo", "in viata lui": the life of, with the article; "in viata." alone is alive]
+    $t = [regex]::Replace($t, '(?<=(?<![\p{L}])[\u00EE\u00CE]n\s)viata(?=\s+(?:de|lui|ei|mea|ta|sa|noastr\u0103|voastr\u0103|lor|asta|aia|aceasta|cuiva|omului|real\u0103|pe)(?![\p{L}]))', ('via' + $tc + 'a'))
+    $t = [regex]::Replace($t, '(?<=(?<![\p{L}])(?:o|[\u00EE\u00CE]n|de|f\u0103r\u0103)\s)viata(?![\p{L}])', ('via' + $tc + $ac))
+    $t = [regex]::Replace($t, '(?<![\p{L}])([Vv])iata(?![\p{L}])', ('$1ia' + $tc + 'a'))
+    return $t
+}
+
+# 1.2.1-rc10: the word base is loaded for each track whose language has one [see core.ps1]
+$script:OcrWordBase = $false
+
+# 1.2.1-rc6: the fixes learned from earlier reads of this language against reference SRTs [Settings: "Use
+# learned OCR fixes"]: a word read wrong in two films or more and never right as read. Case-sensitive.
+$script:OcrLearned = $null
+function Read-OcrLearned([string]$lang) {
+    $h = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+    $f = Join-Path (Get-OcrDbDir $lang) 'fixes.tsv'
+    if (-not (Test-Path -LiteralPath $f)) { return $h }
+    foreach ($ln in [System.IO.File]::ReadAllLines($f, $Utf8)) {
+        if ($ln.StartsWith('#')) { continue }
+        $c = $ln.Split("`t")
+        $nf = 2; if ($c.Count -ge 3 -and $c[2] -match '^\d+$') { $nf = [int]$c[2] }
+        if ($c.Count -ge 2 -and $c[0] -ne '' -and $c[1] -ne '' -and $c[0] -cne $c[1]) { $h[$c[0]] = @($c[1], $nf) }
+    }
+    return $h
+}
+
+# rc11, Romanian: misreads the dictionary settles, word by word
+#   - an i read as \u00EE inside a word ["\u0219t\u00EE\u00EE" -> "\u0219tii", "N\u00EEmen\u00EEl" -> "Nimenil"]: Romanian writes \u00EE
+#     there only after a prefix [ne\u00EEn..., re\u00EEn...], so only a word that is not one changes
+#   - rn read for m ["rernea" -> "remea"]; a lone letter in front joined back ["v rernea" -> "vremea"]
+#   - "\u00EEn" stuck to the next word ["\u00EEnviata" -> "\u00EEn viata"]
+#   - an ! read as l at the end of a word, at the end of the line or before a new sentence ["Dal" -> "Da!",
+#     "Nickl Prinde-l!" -> "Nick! Prinde-l!"], when only the word without the l is a word [a name of the
+#     film counts; a word the film itself writes with the l stays: "Raul"]
+function Repair-RoInk([string]$t) {
+    $isW = { param($w) ((Test-Word $w) -or ($null -ne $script:OcrNames -and $script:OcrNames.ContainsKey($w.ToLowerInvariant()))) }
+    $iC = [string][char]0x00EE; $iCh = [char]0x00EE
+    foreach ($m in @([regex]::Matches($t, '(?<![\p{L}])\p{L}{3,}(?![\p{L}])') | Sort-Object Index -Descending)) {
+        $w = $m.Value
+        if ($w.Substring(1).IndexOf($iCh) -lt 0 -or (& $isW $w)) { continue }
+        $c = $w.Substring(0, 1) + $w.Substring(1).Replace($iC, 'i')
+        $ok = (& $isW $c)
+        if (-not $ok -and $c -cmatch 'l$') { $ok = (& $isW $c.Substring(0, $c.Length - 1)) }
+        if ($ok) { $t = $t.Substring(0, $m.Index) + $c + $t.Substring($m.Index + $m.Length) }
+    }
+    $rn = { param($w) $r = @(); $q = $w.IndexOf('rn', [System.StringComparison]::Ordinal); while ($q -ge 0) { $r += ($w.Substring(0, $q) + 'm' + $w.Substring($q + 2)); $q = $w.IndexOf('rn', $q + 1, [System.StringComparison]::Ordinal) }; if ($r.Count -gt 1) { $r += $w.Replace('rn', 'm') }; return , $r }
+    foreach ($m in @([regex]::Matches($t, '(?<![\p{L}])\p{L}*rn\p{L}*(?![\p{L}])') | Sort-Object Index -Descending)) {
+        $w = $m.Value
+        if (& $isW $w) { continue }
+        $start = $m.Index; $c = $null
+        foreach ($cand in (& $rn $w)) { if (& $isW $cand) { $c = $cand; break } }
+        if ($null -eq $c) {
+            $lm = [regex]::Match($t.Substring(0, $m.Index), '(?<![\p{L}\-])([b-df-hj-np-tv-z]) $')
+            if ($lm.Success) { foreach ($cand in (& $rn ($lm.Groups[1].Value + $w))) { if (& $isW $cand) { $c = $cand; $start = $lm.Index; break } } }
+        }
+        if ($null -ne $c) { $t = $t.Substring(0, $start) + $c + $t.Substring($m.Index + $m.Length) }
+    }
+    foreach ($m in @([regex]::Matches($t, '(?<![\p{L}])([\u00EE\u00CE]n)(\p{Ll}{3,})(?![\p{L}])') | Sort-Object Index -Descending)) {
+        if (& $isW $m.Value) { continue }
+        $rest = $m.Groups[2].Value
+        if (Test-Word $rest) { $t = $t.Substring(0, $m.Index) + $m.Groups[1].Value + ' ' + $rest + $t.Substring($m.Index + $m.Length) }
+    }
+    # [rc12: calls and answers even where the letters with the l are a word too ["Dal", "Ba dal": "dal"]; a
+    # capitalised word the film writes elsewhere counts as a name ["Nickyl." -> "Nicky!": "Nicky, am spus"]]
+    $calls = @('da', 'nu', 'hai', 'haide', 'gata', 'stai', 'ura', 'vai', 'bravo', 'aha', 'uite', 'fugi', 'vino', 'drace', 'doamne', 'mersi', 'ajutor')
+    foreach ($m in @([regex]::Matches($t, '(?<![\p{L}])(\p{L}{2,})l\.?(?=[ \t]*$|[ \t]+\p{Lu})') | Sort-Object Index -Descending)) {
+        $base = $m.Groups[1].Value; $wl = $base + 'l'
+        $bk = $base.ToLowerInvariant()
+        $nameLike = ($base -cmatch '^\p{Lu}\p{Ll}+$' -and $null -ne $script:OcrFreq -and [int]$script:OcrFreq[$bk] -ge 1)
+        if ($calls -notcontains $bk -and ((& $isW $wl) -or -not ((& $isW $base) -or $nameLike))) { continue }
+        if ($null -ne $script:OcrFreq) { $fl = [int]$script:OcrFreq[$wl.ToLowerInvariant()]; if ($fl -ge 2 -and $fl -ge [int]$script:OcrFreq[$base.ToLowerInvariant()]) { continue } }
+        if ($script:OcrWordBase -and [RazWordBase]::Uni($wl) -ge 2) { continue }
+        $t = $t.Substring(0, $m.Index) + $base + '!' + $t.Substring($m.Index + $m.Length)
+    }
+    return $t
+}
+
 function Repair-OcrText([string[]]$lines, [string]$pre, [string]$style = '') {
     $out = New-Object System.Collections.Generic.List[string]
     $unsure = $false
@@ -1705,6 +2096,58 @@ function Repair-OcrText([string[]]$lines, [string]$pre, [string]$style = '') {
         }
         # rc13: the Spanish "la" read with a capital I ["de Ia Isla"]
         $t = [regex]::Replace($t, '(?<=(?<![\p{L}])\p{Ll}{1,4} )Ia(?![\p{L}])', 'la')
+        if ($pre -eq 'ro') {
+            # 1.2.1, Romanian: "la" read as "Ia" after any word in small letters ["ajung Ia zece", "venit Ia
+            # Kingsman"]; inside a sentence the verb "ia" is never read with a capital
+            $t = [regex]::Replace($t, '(?<=\p{Ll}[,;]? )Ia(?![\p{L}])', 'la')
+            # rc4: also at the start of a line that carries on the line above ["De ce ai renun\u021Bat / Ia infanteria
+            # marin\u0103?"]; "Ia-i" stays the verb
+            $t = [regex]::Replace($t, '(?<=\p{Ll}[,;]?[ \t]*\r?\n[ \t]*)Ia(?![\p{L}\-])', 'la')
+            # rc5: and after a capital or a number ["E Ia 20 Ia sut\u0103" -> "E la 20 la sut\u0103"]
+            $t = [regex]::Replace($t, '(?<=[\p{Lu}\p{N}] )Ia(?![\p{L}\-])', 'la')
+            # rc8: a lone l or I at the end of a line is the ! ["Drace I", "Calc-o l.", "Rufus I", "noua er\u0103 I."];
+            # Romanian has no such word. A king's numeral stays ["Carol I"].
+            $t = [regex]::Replace($t, '(?m)(?<=(?<![\p{L}])(\p{L}[\p{L}\-]*)) [lI]\.?(?=[ \t]*\r?$)', [System.Text.RegularExpressions.MatchEvaluator] {
+                    param($m)
+                    if ($m.Groups[1].Value -match '^(Partea|Capitolul|Actul|Volumul|Episodul|Sezonul|Clasa|Liga|Divizia|Faza|Etapa|Nivelul|Carol|Ferdinand|Mihai|Ludovic|Napoleon|Henric|Iacob|Petru|Wilhelm|Francisc|George|Elisabeta|Elizabeth|Richard|Edward|Ioan|Papa|Regele|Regina|Ecaterina|Alexandru|Nicolae|Constantin)$') { return $m.Value }
+                    return '!'
+                })
+            # rc8: a lone Q at the end of a line is the ? ["Arthur Q", "A\u0219a Q"]; "Bravo 1." is "Bravo!"
+            $t = [regex]::Replace($t, '(?m)(?<=\p{L}) Q(?=[ \t]*\r?$)', '?')
+            $t = [regex]::Replace($t, '(?m)(?<=(?<![\p{L}])(?:Bravo|Ura|Haide|Hai|Drace|Doamne|Gata|Stai|Ajutor|Vino|Fugi|Mam\u0103|Nu|Da)) 1\.?(?=[ \t]*\r?$)', '!')
+            # rc9: "=" at the start of a line is the dialogue dash ["=Juri?"]; the AI's full-width marks are plain
+            # ones ["La naiba\uFF01"]
+            $t = [regex]::Replace($t, '(?m)^([ \t]*)=[ \t]*(?=\p{L})', '$1- ')
+            $t = $t.Replace([string][char]0xFF01, '!').Replace([string][char]0xFF1F, '?').Replace([string][char]0xFF0C, ',').Replace([string][char]0xFF0E, '.').Replace([string][char]0xFF1A, ':').Replace([string][char]0xFF1B, ';')
+            # rc8: a space after a comma between words ["Hai,\u021B\u0103rane" -> "Hai, \u021B\u0103rane"]
+            $t = [regex]::Replace($t, '(?<=\p{L}),(?=\p{L})', ', ')
+            # rc8: "ti" before -e, -a... and after a hyphen is "\u021Bi" ["Ti\u2014e fric\u0103" -> "\u021Ai-e", "ia-ti", "s\u0103-ti"];
+            # a dash between two letters is a hyphen there
+            $t = [regex]::Replace($t, '(?<=(?<![\p{L}])[TtSs]i)[\u2013\u2014](?=\p{L})', '-')
+            $t = [regex]::Replace($t, '(?<![\p{L}])T(?=i-(?:e|a|am|ai|au|ar|a\u0219|a\u021Bi|o|l|i)(?![\p{L}]))', [string][char]0x021A)
+            $t = [regex]::Replace($t, '(?<![\p{L}])t(?=i-(?:e|a|am|ai|au|ar|a\u0219|a\u021Bi|o|l|i)(?![\p{L}]))', [string][char]0x021B)
+            $t = [regex]::Replace($t, '(?<=\p{L}-)ti(?![\p{L}])', ([string][char]0x021B + 'i'))
+            # and a word starting with l read as I inside a sentence, when only the l makes a word and it is
+            # not a name of this film
+            if ([WordCheck]::Ready) {
+                foreach ($m in @([regex]::Matches($t, '(?<=\p{Ll}[,;]? )I(\p{Ll}{2,})(?![\p{L}])') | Sort-Object Index -Descending)) {
+                    $rest = $m.Groups[1].Value
+                    if ($null -ne $script:OcrNames -and $script:OcrNames.ContainsKey(('i' + $rest))) { continue }
+                    if ((Test-Word ('l' + $rest)) -and -not (Test-Word ('I' + $rest))) { $t = $t.Substring(0, $m.Index) + 'l' + $rest + $t.Substring($m.Index + $m.Length) }
+                }
+            }
+            # rc16: a space before the hyphen of a short pronoun ["de a -ti petrece" -> "de a-ti"]
+            $t = [regex]::Replace($t, '(?<=\p{L}) -(?=(?:ti|\u021Bi|mi|i|l|o|si|\u0219i|ne|v\u0103|le|s|n|m)(?![\p{L}]))', '-')
+            # rc16: a small i-circumflex read as the capital at the start of a word inside a sentence ["se
+            # \u00CEmbr\u0103cau", "Alte \u00CEntreb\u0103ri?", "Te \u00CEndoie\u0219ti"]; a title stays ["Odihni\u021Bi-v\u0103 \u00CEn Pace": the
+            # next word has a capital too]
+            $t = [regex]::Replace($t, '(?<=\p{Ll}[,;]? )\u00CE(?=\p{Ll}+(?![\p{L}])(?! \p{Lu}))', [string][char]0x00EE)
+            # rc11: a capital I joined by a hyphen inside a sentence is the l ["Nu I-am", "care I-ar"]
+            $t = [regex]::Replace($t, '(?<=\p{Ll}[,;]? )I-(?=\p{Ll})', 'l-')
+            # rc11: "a doilea" is "al doilea" ["a doua" stays]
+            $t = [regex]::Replace($t, '(?<![\p{L}])([Aa])(?= (?:doilea|treilea|patrulea|cincilea|\u0219aselea|\u0219aptelea|optulea|nou\u0103lea|zecelea)(?![\p{L}]))', '$1l')
+            if ([WordCheck]::Ready) { $t = Repair-RoInk $t }
+        }
         # rc13: an H read as I and a dash ["I--dey" -> "Hey"], when only that makes a word
         if ([WordCheck]::Ready) {
             foreach ($m in @([regex]::Matches($t, '(?<![\p{L}])[I1l](?:--|\u2014|-)([dlI1\|]?)(\p{Ll}+)') | Sort-Object Index -Descending)) {
@@ -1804,6 +2247,37 @@ function Repair-OcrText([string[]]$lines, [string]$pre, [string]$style = '') {
         $txt = [regex]::Replace($txt, '(?<=\p{Ll})\s+[Il\|](?=[\]\)])', '')
     }
     Add-OcrTrace 'brackets' $t1 $txt
+    # rc8, Romanian: comma-accents the dictionary does not ask for [see Repair-RoAccents]
+    if ($pre -eq 'ro') {
+        $t1 = $txt
+        # rc16, Romanian: a quote opened with ' and closed with " [on this line or the next] is a double quote
+        # ["'Aurul pe care l-au adus / ofi\u021Berii Pulsipher \u0219i Walker""]; the only ' of the subtitle
+        if ($pre -eq 'ro' -and $txt -match "^\s*(-\s*)?'\p{L}" -and $txt.IndexOf('"') -gt 0 -and ([regex]::Matches($txt, "['\u2019]")).Count -eq 1 -and ([regex]::Matches($txt, '"')).Count -eq 1) { $txt = [regex]::Replace($txt, "^(\s*(?:-\s*)?)'", '$1"') }
+        $txt = Repair-RoAccents $txt
+        Add-OcrTrace 'Romanian accents' $t1 $txt
+    }
+    # rc10: the word base of this language puts back accents real text writes in that place
+    if ($script:OcrWordBase) {
+        $t1 = $txt
+        $txt = [RazWordBase]::Restore($txt)
+        Add-OcrTrace 'word base' $t1 $txt
+    }
+    # rc6: the learned fixes, last [whole words, as the comparison with the reference cut them]
+    if ($null -ne $script:OcrLearned -and $script:OcrLearned.Count -gt 0) {
+        $t1 = $txt
+        $lf = $script:OcrLearned
+        # a fix of a word the dictionary knows [another form of a real word: "tradi\u021Bie" for "tradi\u021Biei"] needs three
+        # films; a word that is no word needs two
+        $ev = [System.Text.RegularExpressions.MatchEvaluator] {
+            param($m)
+            $fx = $lf[$m.Value]
+            if ($null -eq $fx) { return $m.Value }
+            if ([int]$fx[1] -lt 3 -and [WordCheck]::Ready -and (Test-Word $m.Value)) { return $m.Value }
+            return [string]$fx[0]
+        }
+        $txt = [regex]::Replace($txt, "(?<![\p{L}\p{N}])[\p{L}\p{N}][\p{L}\p{N}'\u2019]*", $ev)
+        Add-OcrTrace 'learned fixes' $t1 $txt
+    }
     return @($txt, $unsure)
 }
 
@@ -2157,6 +2631,46 @@ function Read-OcrWordAgain($engine, $ev, [string]$png, [double]$maxDim, [double]
 # Returns @{ Lines; Rows; InkCols; RowH; Uncovered [ink still not read, 0-1]; Reread; Italic; Marks;
 #   Specks [small ink nothing explains]; Gaps [unread ink: Line, At (words before it), Cols]; Alt [the
 #   other read of rows read twice]; HasAlt; WordFix }
+# rc13, Romanian: a word's accents against the ink. Windows OCR often reads t-comma as t, a-breve as a and
+# i-circumflex as i, though the mark is there in the picture. Each letter of the word is paired with its own
+# piece of ink [only when the word has as many letter pieces as letters]; a comma under a t or s, a breve or
+# circumflex over an a, a circumflex over an i puts the accent in. Accents are only put in [one the picture
+# does not show is never taken out], and only when the word that makes is a real word ["fata" -> "fa\u021Ba"
+# when the comma is there]. Slanted rows are left as read.
+function Repair-InkAccents($ev, [int]$y0, [int]$y1, $w) {
+    $t = [string]$w.T
+    if ($t -notmatch '\p{L}' -or $t -match '\d') { return $t }
+    $lm = $null
+    try { $lm = [int[]][PgsReader]::LetterMarks($ev, $y0, $y1, [int][math]::Floor([double]$w.X0) - 2, [int][math]::Ceiling([double]$w.X1) + 2, [double]$w.X0 - 0.5, [double]$w.X1 + 0.5) } catch { return $t }
+    $n = [int]($lm.Length / 7)
+    $pos = @(); for ($i = 0; $i -lt $t.Length; $i++) { if ([char]::IsLetter($t[$i])) { $pos += $i } }
+    if ($n -eq 0 -or $pos.Count -ne $n) { return $t }
+    # [the letters as plain strings: a hashtable would not tell t from T]
+    $uF = 'tTsS'; $uT = [string][char]0x021B + [char]0x021A + [char]0x0219 + [char]0x0218
+    $bF = 'aA' + [char]0x00E2 + [char]0x00C2; $bT = [string][char]0x0103 + [char]0x0102 + [char]0x0103 + [char]0x0102
+    $rF = 'aA' + [char]0x0103 + [char]0x0102 + 'iI'; $rT = [string][char]0x00E2 + [char]0x00C2 + [char]0x00E2 + [char]0x00C2 + [char]0x00EE + [char]0x00CE
+    $ch = $t.ToCharArray(); $changed = $false
+    for ($q = 0; $q -lt $n; $q++) {
+        $c = $ch[$pos[$q]]; $ov = [int]$lm[$q * 7 + 4]; $un = [int]$lm[$q * 7 + 5]
+        $ix = -1; $to = ''
+        if ($un -eq 1) { $ix = $uF.IndexOf($c); $to = $uT }
+        elseif ($ov -eq 2) { $ix = $bF.IndexOf($c); $to = $bT }
+        elseif ($ov -eq 3) { $ix = $rF.IndexOf($c); $to = $rT }
+        if ($ix -ge 0) { $ch[$pos[$q]] = $to[$ix]; $changed = $true }
+    }
+    if (-not $changed) { return $t }
+    $nt = -join $ch
+    # every changed piece [between hyphens] a real word ["s\u0103-\u021Bi": "\u021Bi" is a short word]
+    $op = @(([regex]::Matches($t, '\p{L}+')) | ForEach-Object { $_.Value }); $np = @(([regex]::Matches($nt, '\p{L}+')) | ForEach-Object { $_.Value })
+    if ($op.Count -ne $np.Count) { return $t }
+    for ($q = 0; $q -lt $np.Count; $q++) {
+        if ($np[$q] -ceq $op[$q]) { continue }
+        if ($np[$q].Length -le 2) { if (-not (Test-ShortWord $np[$q])) { return $t } }
+        elseif (-not (Test-Word $np[$q])) { return $t }
+    }
+    return $nt
+}
+
 function Read-Subtitle($engine, $ev, [string]$png, [double]$maxDim) {
     $sc = Get-OcrScale $ev 2.0 $maxDim
     [PgsReader]::SavePng($ev, $png, $sc)
@@ -2165,7 +2679,7 @@ function Read-Subtitle($engine, $ev, [string]$png, [double]$maxDim) {
     $words = @(Convert-OcrWords $raw $sc 0 0)
     $bands = [PgsReader]::Bands($ev)
     $nb = [int]($bands.Length / 2)
-    $res = @{ Lines = @($raw | ForEach-Object { [string]$_.Text }); Rows = $nb; InkCols = 0; RowH = 0.0; Uncovered = 0.0; Reread = 0; Italic = 0; Marks = 0; Specks = 0; Gaps = @(); Alt = @(); HasAlt = $false; WordFix = 0 }
+    $res = @{ Lines = @($raw | ForEach-Object { [string]$_.Text }); Rows = $nb; InkCols = 0; RowH = 0.0; Uncovered = 0.0; Reread = 0; Italic = 0; Marks = 0; Specks = 0; Gaps = @(); Alt = @(); HasAlt = $false; WordFix = 0; InkFix = 0 }
     if ($nb -eq 0) { return $res }
     $ready = $false; try { $ready = [WordCheck]::Ready } catch { }
     $rows = @()
@@ -2400,6 +2914,14 @@ function Read-Subtitle($engine, $ev, [string]$png, [double]$maxDim) {
             }
             catch { }
         }
+        # 5. rc13, Romanian: the accents against the ink [see Repair-InkAccents]
+        if ($script:OcrInk -and $script:OcrLang -eq 'ro' -and $ready -and $slant -le 0) {
+            foreach ($w in $rows[$b]) {
+                if ([bool]$w.Mark) { continue }
+                $nt = Repair-InkAccents $ev $y0 $y1 $w
+                if ($nt -cne [string]$w.T) { $w.T = $nt; $res.InkFix++ }
+            }
+        }
         $xr = @($rows[$b] | ForEach-Object { [double]$_.X0; [double]$_.X1 })
         $runs = [PgsReader]::UncoveredRuns($ev, $y0, $y1, [double[]]$xr, $gap)
         $unc = 0
@@ -2466,14 +2988,17 @@ function Get-AiTier {
 }
 
 # Starts llama-server on a free local port and waits until the model is loaded. @{ Proc; Port } or a reason
-function Start-AiOcr([string]$logDir, $tier) {
+function Start-AiOcr([string]$logDir, $tier, $heavy = $null) {
     $p = Get-AiOcrPaths
-    if (-not (Test-AiOcrReady)) { return 'not installed [Setup > AI OCR]' }
+    if ($null -ne $heavy) { $p = $heavy }
+    elseif (-not (Test-AiOcrReady)) { return 'not installed [Setup > AI OCR]' }
     $l = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
     $l.Start(); $port = ([System.Net.IPEndPoint]$l.LocalEndpoint).Port; $l.Stop()
     $log = Join-Path $logDir 'ai_server.log'
+    if ($null -ne $heavy) { $log = Join-Path $logDir 'ai_heavy.log' }
     # flash attention stays off: GLM-OCR does not run with it on in llama.cpp yet
     $argv = @('-m', $p.Model, '--mmproj', $p.Proj, '--host', '127.0.0.1', '--port', [string]$port, '-c', [string]$tier.Ctx, '-ngl', [string]$tier.Ngl, '-fa', 'off', '-np', [string]$tier.Slots, '--log-file', $log)
+    if ($null -ne $heavy) { $argv = @('-m', $p.Model, '--mmproj', $p.Proj, '--host', '127.0.0.1', '--port', [string]$port, '-c', [string]$tier.Ctx, '-ngl', [string]$tier.Ngl, '-np', [string]$tier.Slots, '--log-file', $log) }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $p.Server
     $psi.Arguments = (($argv | ForEach-Object { Quote-Arg $_ }) -join ' ')
@@ -2498,7 +3023,8 @@ function Start-AiOcr([string]$logDir, $tier) {
             $h.UseProxy = $false
             $client = New-Object System.Net.Http.HttpClient($h)
             $client.Timeout = [TimeSpan]::FromSeconds(180)
-            return @{ Proc = $proc; Port = $port; Client = $client; Slots = [int]$tier.Slots; All = [bool]$tier.All }
+            $prompt = 'Text Recognition:'; if ($null -ne $tier.Prompt) { $prompt = [string]$tier.Prompt }
+            return @{ Proc = $proc; Port = $port; Client = $client; Slots = [int]$tier.Slots; All = [bool]$tier.All; Prompt = $prompt }
         }
         catch { }
         Start-Sleep -Milliseconds 500
@@ -2512,10 +3038,130 @@ function Stop-AiOcr($ai) {
     try { if (-not $ai.Proc.HasExited) { & taskkill.exe /T /F /PID $ai.Proc.Id 2>&1 | Out-Null } } catch { }
 }
 
+# rc13: the heavier AI [Qwen3-VL 8B or 4B]: one or two reads at once, on the graphics card only [on the CPU
+# it would take minutes a line]. @{ Slots; Ctx; Ngl; Prompt; Note } or a reason
+function Get-AiHeavyTier([string]$langName) {
+    $p = Get-AiHeavyPaths
+    if ($p.Model -eq '') { return 'not downloaded [Setup > Heavier AI]' }
+    $gb = Get-GpuMemGB
+    $need = 5.0; if ($p.Name -match '8B') { $need = 7.5 }
+    if ($gb -lt $need) { return ('{0} needs {1} GB of graphics memory, this PC has {2} GB' -f $p.Name, $need, $gb) }
+    $slots = 1; if ($gb -ge $need + 4) { $slots = 2 }
+    $ln = 'its own language'; if ($langName -ne '') { $ln = $langName }
+    $prompt = 'This is one subtitle from a film, in ' + $ln + '. Write exactly the text in the picture, line by line, with every letter, accent, diacritic and punctuation mark as shown. Do not translate, correct, explain or add anything.'
+    return @{ Slots = $slots; Ctx = 4096 * $slots; Ngl = 99; All = $false; Prompt = $prompt; Note = ('{0}, {1} GB graphics memory, {2} at once' -f $p.Name, $gb, $slots); Paths = $p }
+}
+
+# rc13: Tesseract over many pictures at once [a list file each, a few at a time]: their lines, in order
+# [an empty list where it read nothing]. One page each: Tesseract puts a form feed after every page.
+function Read-TessBatch([string[]]$pngs, [string]$tl, [string]$dataDir, [string]$dir, [string]$tag) {
+    $res = New-Object 'object[]' $pngs.Count
+    if ($pngs.Count -eq 0) { return , $res }
+    $exe = (Get-TessPaths).Exe
+    $jobs = [math]::Max(1, [math]::Min(4, [int]([Environment]::ProcessorCount / 2)))
+    $per = [int][math]::Ceiling($pngs.Count / [double]$jobs)
+    $procs = @()
+    for ($j = 0; $j -lt $jobs; $j++) {
+        $a = $j * $per; if ($a -ge $pngs.Count) { break }
+        $b = [math]::Min($pngs.Count, $a + $per) - 1
+        $list = Join-Path $dir ('tess_' + $tag + '_' + $j + '.lst'); $outBase = Join-Path $dir ('tess_' + $tag + '_' + $j)
+        [System.IO.File]::WriteAllLines($list, [string[]]($pngs[$a..$b]), (New-Object System.Text.UTF8Encoding($false)))
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $exe
+        $psi.Arguments = (@($list, $outBase, '-l', $tl, '--tessdata-dir', $dataDir, '--psm', '6', '--oem', '1') | ForEach-Object { Quote-Arg $_ }) -join ' '
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $psi.RedirectStandardError = $true; $psi.RedirectStandardOutput = $true
+        $psi.EnvironmentVariables['OMP_THREAD_LIMIT'] = '1'
+        $pr = [System.Diagnostics.Process]::Start($psi)
+        $procs += , @($pr, $a, $b, ($outBase + '.txt'), $list, $pr.StandardError.ReadToEndAsync(), $pr.StandardOutput.ReadToEndAsync())
+    }
+    foreach ($pp in $procs) {
+        try { [void]$pp[0].WaitForExit(1800000) } catch { }
+        if (Test-Path -LiteralPath $pp[3]) {
+            $txt = [System.IO.File]::ReadAllText($pp[3], [System.Text.Encoding]::UTF8)
+            $pages = $txt.Split([char]12)
+            for ($q = 0; $q -le ([int]$pp[2] - [int]$pp[1]) -and $q -lt $pages.Count; $q++) {
+                $res[[int]$pp[1] + $q] = @($pages[$q] -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+            }
+        }
+        Remove-Quiet $pp[3]; Remove-Quiet $pp[4]
+    }
+    return , $res
+}
+
+# rc13: the other readers' words, one by one, where they agree against ours. Each reader's text [the AI,
+# Tesseract, the other AI; already fixed like ours] counts only when it has as many words as ours. A word
+# changes when two readers say the same other word, or when ours is junk and one reader has a real word
+# that is one or two letters off. The new word must be a real word or a name, of two letters or more, and
+# never loses an accent of ours [the accents from the picture stay]; our "s-a", "l-am" stay.
+function Merge-Votes([string]$ours, [string[]]$others) {
+    $om = @([regex]::Matches($ours, "[\p{L}\p{N}][\p{L}\p{N}'\u2019]*"))
+    if ($om.Count -eq 0) { return $ours }
+    $vt = @()
+    foreach ($v in $others) { if ([string]$v -eq '') { continue }; $tk = @(Get-OcrTokens ([string]$v)); if ($tk.Count -eq $om.Count) { $vt += , $tk } }
+    if ($vt.Count -eq 0) { return $ours }
+    $roAcc = '[\u0102\u0103\u00C2\u00E2\u00CE\u00EE\u0218\u0219\u021A\u021B]'
+    $repl = @{}
+    for ($i = 0; $i -lt $om.Count; $i++) {
+        $o = [string]$om[$i].Value; $ol = $o.ToLowerInvariant()
+        if ($o.Length -lt 2 -or $o -match '\d' -or (Test-RoKeptLetter $ours $om[$i])) { continue }
+        $cnt = @{}; $form = @{}
+        foreach ($tk in $vt) {
+            $c = [string]$tk[$i]; $cl = $c.ToLowerInvariant()
+            if ($cl -ceq $ol) { continue }
+            $cnt[$cl] = 1 + [int]$cnt[$cl]; $form[$cl] = $c
+        }
+        $best = ''; $bn = 0
+        foreach ($kk in @($cnt.Keys)) { if ([int]$cnt[$kk] -gt $bn) { $bn = [int]$cnt[$kk]; $best = [string]$kk } }
+        if ($best -eq '') { continue }
+        $c = [string]$form[$best]
+        if ($c.Length -lt 2 -or $c -match '\d' -or -not (Test-OcrGood $c)) { continue }
+        # rc14: our I and their l at the start [the readers share that slip]: "Ia" and "la", both real words,
+        # are left to the Ia rules [the verb "Ia-o", "Ia loc" stays]; a word that is only one of them changes
+        # ["Ioc" -> "loc"], in small letters inside a sentence
+        $ilCase = ''
+        $r1 = ''; if ($o.Length -ge 2 -and $o.Length -eq $c.Length) { $r1 = $o.Substring(1).ToLowerInvariant() }
+        if ($r1 -ne '' -and $r1 -ceq $c.Substring(1).ToLowerInvariant() -and ((('Ii'.IndexOf($o[0]) -ge 0) -and ('lL'.IndexOf($c[0]) -ge 0)) -or (('lL'.IndexOf($o[0]) -ge 0) -and ('Ii'.IndexOf($c[0]) -ge 0)))) {
+            if ((Test-Word ('i' + $r1)) -and (Test-Word ('l' + $r1))) { continue }
+            if ($o[0] -ceq 'I' -and 'lL'.IndexOf($c[0]) -ge 0) {
+                $pre0 = $ours.Substring(0, $om[$i].Index)
+                $ilCase = 'l'; if ($pre0 -match '(^|\n)\s*(-\s*)?$' -or $pre0 -match '[\.!\?\u2026]["\u201D]?\s+$') { $ilCase = 'L' }
+            }
+        }
+        if ($script:OcrLang -eq 'ro') { if ([regex]::Matches($c, $roAcc).Count -lt [regex]::Matches($o, $roAcc).Count) { continue } }
+        elseif ((Get-NonAscii $c) -lt (Get-NonAscii $o)) { continue }
+        $ok = ($bn -ge 2)
+        if (-not $ok -and (Test-OcrJunk $o)) {
+            $ob = (Remove-Accents $o).ToLowerInvariant(); $cb = (Remove-Accents $c).ToLowerInvariant()
+            $ok = ([PgsReader]::Lev($ob, $cb) -le [math]::Max(1, [math]::Floor($ob.Length / 3)))
+        }
+        if (-not $ok) { continue }
+        if ($ilCase -ne '') { $c = $ilCase + $c.Substring(1) }
+        # [rc17: the readers' "I've", "I'm", "I'll" keep the capital I, whatever our "live" had]
+        elseif ($c -cmatch "^I['\u2019]") { }
+        elseif ($o -cmatch '^\p{Lu}+$' -and $o.Length -ge 2) { $c = $c.ToUpperInvariant() }
+        elseif ($o -cmatch '^\p{Lu}') { $c = $c.Substring(0, 1).ToUpperInvariant() + $c.Substring(1) }
+        elseif ($o -cmatch '^\p{Ll}') { $c = $c.Substring(0, 1).ToLowerInvariant() + $c.Substring(1) }
+        if ($c -cne $o) { $repl[$i] = $c }
+    }
+    if ($repl.Count -eq 0) { return $ours }
+    $sb = New-Object System.Text.StringBuilder
+    $last = 0
+    for ($i = 0; $i -lt $om.Count; $i++) {
+        [void]$sb.Append($ours.Substring($last, $om[$i].Index - $last))
+        if ($repl.ContainsKey($i)) { [void]$sb.Append([string]$repl[$i]) } else { [void]$sb.Append($om[$i].Value) }
+        $last = $om[$i].Index + $om[$i].Length
+    }
+    [void]$sb.Append($ours.Substring($last))
+    return $sb.ToString()
+}
+
 # rc13: a read sent to the AI without waiting for it [the Windows OCR goes on meanwhile]
 function Send-AiOcr($ai, [string]$png) {
     $b64 = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($png))
-    $body = '{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,' + $b64 + '"}},{"type":"text","text":"Text Recognition:"}]}],"temperature":0,"max_tokens":200,"stream":false}'
+    $prompt = 'Text Recognition:'; if ($null -ne $ai.Prompt) { $prompt = [string]$ai.Prompt }
+    $pj = $prompt.Replace('\', '\\').Replace('"', '\"')
+    $body = '{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,' + $b64 + '"}},{"type":"text","text":"' + $pj + '"}]}],"temperature":0,"max_tokens":200,"stream":false}'
     $content = New-Object System.Net.Http.StringContent($body, [System.Text.Encoding]::UTF8, 'application/json')
     return $ai.Client.PostAsync(('http://127.0.0.1:' + $ai.Port + '/v1/chat/completions'), $content)
 }
@@ -2627,11 +3273,41 @@ function Get-TokenDiff([string[]]$x, [string[]]$y) {
 # A word our read cannot vouch for: not in the dictionary, not a name of this film, no digits
 $OcrShortWords = @('a', 'i', 'o', 'an', 'am', 'as', 'at', 'be', 'by', 'do', 'go', 'he', 'hi', 'if', 'in', 'is', 'it', 'me', 'my', 'no', 'of', 'oh', 'ok', 'on', 'or', 'so', 'to', 'up', 'us', 'we', 'ya', 'ye', 'yo', 'ah', 'eh', 'uh', 'um', 'hm', 'ha', 'mr', 'ms', 'dr', 'tv', 'id', 'pm', 'am')
 
+# 1.2.1: Romanian's own one- and two-letter words [only on Romanian tracks; the English list above stays as
+# it is]. Without them "nu", "ce", "la" counted as junk to the AI check.
+$OcrShortWordsRo = @('al', 'am', 'ai', 'au', 'ar', 'cu', 'da', 'de', 'ea', 'ei', 'el', 'eu', 'fi', 'ia', 'la', 'le', 'li', 'ma', 'mi', 'ne', 'ni', 'nu', 'or', 'pe', 'te', 'tu', 'un', 'va', 'ok', 'oh', 'ah', 'uf', 'na', 'hm', 'ha', 'mm', 'aa', 'ce', 'ca', 'sa',
+    ('a' + [char]0x0219), ('m' + [char]0x0103), ('s' + [char]0x0103), ('c' + [char]0x0103), ('v' + [char]0x0103), ([string][char]0x021B + 'i'), ([string][char]0x0219 + 'i'), ([string][char]0x00EE + 'i'), ([string][char]0x00EE + 'l'), ([string][char]0x00EE + 'n'))
+
+# a two-letter word of the track's language [Romanian's own list on Romanian tracks, English otherwise]
+function Test-ShortWord([string]$w) {
+    if ($script:OcrLang -eq 'ro') { return ($OcrShortWordsRo -contains $w.ToLowerInvariant()) }
+    return ($OcrShortWords -contains $w.ToLowerInvariant())
+}
+
+# rc2: longer Romanian small words that are never part of a name [for the title-case check]
+$OcrSmallWordsRo = @('mai', 'dar', 'sau', 'iar', 'cum', 'nici', 'care', 'pentru', 'este', 'sunt', 'asta', 'acum', 'unde', 'cine', 'cand', ('dac' + [char]0x0103), ('c' + [char]0x00E2 + 'nd'), ([string][char]0x00EE + 'mi'), ([string][char]0x00EE + [char]0x021B + 'i'), ([string][char]0x00EE + [char]0x0219 + 'i'), ('pe' + [char]0x0219 + 'te'), ('cu' + [char]0x0219 + 'i'))
+
+# rc11, Romanian: a single small letter joined by a hyphen is a real word ["s-a", "l-am", "Ce-i", "nu-l"], and
+# so is a lone "i" before one ["Tu i l-ai dat", "i s-a"]: the AI may not change it ["s\u0103-a", "I-am", "\u00EEl
+# l-ai"]. m is the word's regex match in text.
+function Test-RoKeptLetter([string]$text, $m) {
+    if ($script:OcrLang -ne 'ro' -or $null -eq $m -or $m.Length -ne 1 -or $m.Value -cnotmatch '^\p{Ll}$') { return $false }
+    if ($m.Index -gt 0 -and $text[$m.Index - 1] -eq '-') { return $true }
+    $e = $m.Index + 1
+    if ($e -lt $text.Length -and $text[$e] -eq '-') { return $true }
+    if ($m.Value -ceq 'i' -and [regex]::IsMatch($text.Substring($e), '^\s+\p{Ll}-')) { return $true }
+    return $false
+}
+
 function Test-OcrJunk([string]$w) {
     if ($w -match '\d') { return $false }
-    if ($w.Length -eq 1) { return (@('a', 'I', 'O', 'A') -cnotcontains $w) }
+    if ($script:OcrLang -eq 'ro') {
+        if ($w.Length -eq 1) { return (@('a', 'e', 'o', 'A', 'E', 'O') -cnotcontains $w) }
+        if ($w.Length -eq 2 -and $OcrShortWordsRo -notcontains $w.ToLowerInvariant()) { return $true }
+    }
+    elseif ($w.Length -eq 1) { return (@('a', 'I', 'O', 'A') -cnotcontains $w) }
     # "nr", "ns": the dictionary knows them as abbreviations, a subtitle line almost never does
-    if ($w.Length -eq 2 -and $OcrShortWords -notcontains $w.ToLowerInvariant()) { return $true }
+    elseif ($w.Length -eq 2 -and $OcrShortWords -notcontains $w.ToLowerInvariant()) { return $true }
     if ($null -ne $script:OcrNames -and $script:OcrNames.ContainsKey($w.ToLowerInvariant())) { return $false }
     return (-not (Test-Word $w))
 }
@@ -2709,6 +3385,7 @@ function Test-AiGapFit($sr, [string]$o, [int]$tokIndex, [string[]]$theirs) {
 function Test-AiJunkFix([string]$o, [string]$a, $sr) {
     $ot = @(Get-OcrTokens $o); $at = @(Get-OcrTokens $a)
     if ($ot.Count -eq 0 -or $at.Count -eq 0) { return $false }
+    $om = @([regex]::Matches($o, "[\p{L}\p{N}][\p{L}\p{N}'\u2019]*"))
     $spans = Get-TokenDiff ([string[]]@($ot | ForEach-Object { $_.ToLowerInvariant() })) ([string[]]@($at | ForEach-Object { $_.ToLowerInvariant() }))
     if ($spans.Count -eq 0) { return $false }
     $altSet = @{}
@@ -2718,6 +3395,8 @@ function Test-AiJunkFix([string]$o, [string]$a, $sr) {
         $theirs = @(); if ($sp[3] -gt $sp[2]) { $theirs = @($at[$sp[2]..($sp[3] - 1)]) }
         if ($theirs.Count -eq 0) { return $false }
         foreach ($w in $theirs) { if (-not (Test-OcrGood $w)) { return $false } }
+        # rc11: not our "s-a", "l-am" [see Test-RoKeptLetter]
+        for ($q = $sp[0]; $q -lt $sp[1] -and $q -lt $om.Count; $q++) { if (Test-RoKeptLetter $o $om[$q]) { return $false } }
         # words only added: only onto ink nobody read
         if ($ours.Count -eq 0) {
             if (-not (Test-AiGapFit $sr $o ([int]$sp[0]) ([string[]]$theirs))) { return $false }
@@ -2747,6 +3426,105 @@ function Test-AiText([string]$ours, [string]$ai, $sr) {
     $o = & $norm $ours; $a = & $norm $ai
     if ($a -eq '') { return @($false, 'no text') }
     if ($o -ceq $a) { return @($false, 'same') }
+    # rc17: an AI word with a digit among its letters that ours does not have ["DEADO" -> "DEAD0"]
+    $ownT = @{}; foreach ($w0 in (Get-OcrTokens $o)) { $ownT[$w0.ToLowerInvariant()] = 1 }
+    foreach ($w0 in (Get-OcrTokens $a)) {
+        if (-not $ownT.ContainsKey($w0.ToLowerInvariant()) -and $w0 -match '\p{L}' -and $w0 -match '\d') { return @($false, ('digit in a word: "' + $w0 + '"')) }
+    }
+    # rc13: Tesseract, a reader of its own, says exactly what the AI says [and no accent of ours is lost]
+    if ($null -ne $sr -and [string]$sr.TessText -ne '' -and $o -ne '' -and (& $norm ([string]$sr.TessText)) -ceq $a) {
+        $lost = $false
+        if ($script:OcrLang -eq 'ro') { $ra = '[\u0102\u0103\u00C2\u00E2\u00CE\u00EE\u0218\u0219\u021A\u021B]'; $lost = ([regex]::Matches($a, $ra).Count -lt [regex]::Matches($o, $ra).Count) }
+        else { $lost = ((Get-NonAscii $a) -lt (Get-NonAscii $o)) }
+        if (-not $lost -and @($a -split "`n").Count -eq @($o -split "`n").Count) { return @($true, 'Tesseract agrees') }
+    }
+    # rc17, the other languages [Romanian has its own check below]: an AI word that is not in ours must be a real
+    # word, a name, or a word people say ["(FLUSHING)" -> "(FUSHING)" is refused; the dictionary passes any word in
+    # capitals, so it is checked in small letters]
+    if ($script:OcrLang -ne 'ro' -and [WordCheck]::Ready -and $o -ne '') {
+        foreach ($w0 in (Get-OcrTokens $a)) {
+            $lw0 = $w0.ToLowerInvariant().TrimEnd("'", [char]0x2019)
+            if ($ownT.ContainsKey($w0.ToLowerInvariant()) -or $w0 -match '\d' -or $lw0.Length -lt 3) { continue }
+            if ($OcrSlang -contains $lw0 -or ($null -ne $script:OcrNames -and $script:OcrNames.ContainsKey($lw0))) { continue }
+            if ($w0 -cmatch '^\p{Lu}\p{Ll}+$') { continue }
+            if (-not (Test-Word $lw0)) { return @($false, ('not a word: "' + $w0 + '"')) }
+        }
+    }
+    if ($script:OcrLang -eq 'ro') {
+        # rc3, Romanian: where ours read nothing the AI is not asked [on empty pictures it made up "Da."]
+        if ($o -eq '') { return @($false, 'ours empty') }
+        # rc8: a word the AI says twice that ours does not ["mereu s\u0103 s\u0103 s\u0103rut"]
+        foreach ($dm in @([regex]::Matches($a, '(?i)(?<![\p{L}])(\p{L}+)\s+\1(?![\p{L}])'))) {
+            if (-not [regex]::IsMatch($o, ('(?i)(?<![\p{L}])' + [regex]::Escape($dm.Groups[1].Value) + '\s+' + [regex]::Escape($dm.Groups[1].Value) + '(?![\p{L}])'))) { return @($false, ('doubled "' + $dm.Groups[1].Value + '"')) }
+        }
+        # rc8: one real word of ours [4 letters or more] made into another real word, not only accents
+        # ["tradi\u021Biei" -> "tradi\u021Bie", "cartelele" -> "cartele", "orizontal\u0103" -> "oriental\u0103", "magazin" ->
+        # "magazine"]: refused, unless our other read says the same as the AI; not when ours has stray marks
+        # around the word ["Pariu/"]
+        $agree = ([string]$sr.AltText -ne '' -and (& $norm ([string]$sr.AltText)) -ceq $a)
+        if (-not $agree -and [WordCheck]::Ready -and $o -notmatch '[/\\|]') {
+            $otk = @(Get-OcrTokens $o); $atk = @(Get-OcrTokens $a)
+            if ($otk.Count -eq $atk.Count) {
+                for ($q = 0; $q -lt $otk.Count; $q++) {
+                    $u = [string]$otk[$q]; $v = [string]$atk[$q]
+                    if ($u.ToLowerInvariant() -ceq $v.ToLowerInvariant() -or $u.Length -lt 4) { continue }
+                    if ((Remove-Accents $u) -ceq (Remove-Accents $v)) { continue }
+                    # [rc9: not an I read as l at the start ["Ias\u0103" -> "las\u0103": the AI sees the shape; Ie... is kept
+                    # above], nor a word cut short with an apostrophe ["dracul" -> "dracu'"]]
+                    if ($u.Length -eq $v.Length -and $u.Substring(1) -ceq $v.Substring(1) -and $u[0] -ceq 'I' -and ($v[0] -ceq 'l' -or $v[0] -ceq 'L')) { continue }
+                    if ($u -match "['\u2019]" -or $v -match "['\u2019]") { continue }
+                    if ((Test-Word $u) -and (Test-Word $v)) {
+                        # rc11: the word base settles it: real text writes the AI's word often and ours [almost]
+                        # never ["Haldei" -> "Haide", "Stal" -> "Stai", "sugeii" -> "suge\u021Bi"; "bunicel" and
+                        # "poli\u021Bi\u0219tii" stay]
+                        if ($script:OcrWordBase -and [RazWordBase]::Uni($u) -le 1 -and [RazWordBase]::Uni($v) -ge 10) { continue }
+                        return @($false, ('real word changed: "' + $u + '" -> "' + $v + '"'))
+                    }
+                }
+            }
+        }
+        # an AI word that is not in our read must be a real word in Romanian letters ["Violen\u00E7a",
+        # "Intr\u0259", "Adica\u0103", "espectaculos"]
+        $owList = @(Get-OcrTokens $o)
+        $owSet = @{}; $owSwap = @{}
+        # [rc5: only our small l at the start read by the AI as a capital I: a name]
+        foreach ($ow0 in $owList) { $owSet[$ow0.ToLowerInvariant()] = 1; if ($ow0 -cmatch '^l\p{L}') { $owSwap['I' + $ow0.Substring(1)] = 1 } }
+        foreach ($aw0 in (Get-OcrTokens $a)) {
+            if ($owSet.ContainsKey($aw0.ToLowerInvariant())) { continue }
+            # rc4: the same word with l and I swapped ["lggy" -> "Iggy": a name the dictionary does not know]
+            if ($owSwap.ContainsKey($aw0)) { continue }
+            # rc5: our capital I at the start read by the AI as l ["Ie\u0219i" -> "le\u0219i", "Le\u0219i"]. rc6: refused only
+            # when ours is a word and the AI's is not ["Ioc" -> "loc", "Iui" -> "lui", "D-Ie" -> "D-le" go through]
+            if ($aw0 -match '^[lL]\p{L}' -and $owSet.ContainsKey('i' + $aw0.Substring(1).ToLowerInvariant())) {
+                if ((Test-Word ('i' + $aw0.Substring(1).ToLowerInvariant())) -and -not (Test-Word $aw0.ToLowerInvariant())) { return @($false, ('I read as l: "' + $aw0 + '"')) }
+                # rc7: our Ie... [Ieri, Ie\u0219i] stays [see Merge-AiWords]
+                if ($aw0 -match '^[lL]e\p{L}') { return @($false, ('I read as l: "' + $aw0 + '"')) }
+            }
+            # rc4: a single letter joined by a hyphen [the pronouns "nu-l", "s-o", "i-a"]
+            if ($aw0.Length -eq 1 -and [regex]::IsMatch($a, ('(?<![\p{L}])' + [regex]::Escape($aw0) + '-|-' + [regex]::Escape($aw0) + '(?![\p{L}])'))) {
+                if ($aw0 -match '^[A-Za-z\u0103\u00E2\u00EE\u0219\u021B\u0102\u00C2\u00CE\u0218\u021A]$') { continue }
+            }
+            # rc4: our pieces joined, where one piece is not a word ["N\u0102U C EAL\u0102" -> "N\u0102UCEAL\u0102"]; two
+            # real words stay apart ["un furtun", "tipul \u0103sta"]
+            $joinOk = $false
+            for ($s0 = 0; $s0 -lt $owList.Count -and -not $joinOk; $s0++) {
+                $acc = ''; $bad = $false
+                for ($s1 = $s0; $s1 -lt [math]::Min($owList.Count, $s0 + 4); $s1++) {
+                    $pc = [string]$owList[$s1]
+                    $acc += $pc
+                    if ((Test-OcrJunk $pc) -or -not (Test-Word $pc)) { $bad = $true }
+                    if ($s1 -gt $s0 -and $bad -and $acc.ToLowerInvariant() -eq $aw0.ToLowerInvariant()) { $joinOk = $true; break }
+                    if ($acc.Length -ge $aw0.Length) { break }
+                }
+            }
+            if ($joinOk) { continue }
+            if ($aw0 -match '[^A-Za-z0-9''\u2019\u0102\u0103\u00C2\u00E2\u00CE\u00EE\u0218\u0219\u021A\u021B]') { return @($false, ('letters Romanian does not use: "' + $aw0 + '"')) }
+            if ($aw0 -match '[a\u0103][a\u0103]' -and $aw0 -match '\u0103') { return @($false, ('doubled letter: "' + $aw0 + '"')) }
+            # [rc11: a word real text writes often is a word, names included]
+            if ($script:OcrWordBase -and [RazWordBase]::Uni($aw0) -ge 10) { continue }
+            if (Test-OcrJunk $aw0) { return @($false, ('not a word: "' + $aw0 + '"')) }
+        }
+    }
     # rc12: only punctuation or capitals differ: ours stays [the dictionary's "Hey!" over the AI's "Hey."]
     $lettersO = ($o -replace '[^\p{L}\p{N}]', '').ToLowerInvariant(); $lettersA = ($a -replace '[^\p{L}\p{N}]', '').ToLowerInvariant()
     if ($lettersO -ceq $lettersA) {
@@ -2769,7 +3547,12 @@ function Test-AiText([string]$ours, [string]$ai, $sr) {
         return @($true, 'read where ours was empty')
     }
     if ($al -ne $ol -and $al -ne $sr.Rows) { return @($false, 'other lines') }
-    if ((Get-NonAscii $a) -lt (Get-NonAscii $o)) { return @($false, 'accents lost') }
+    # [rc8, Romanian: only its own accents count; ours may have letters it does not use ["Galan\u0105g", "McDonal\u010Fs"]]
+    if ($script:OcrLang -eq 'ro') {
+        $roAcc = '[\u0102\u0103\u00C2\u00E2\u00CE\u00EE\u0218\u0219\u021A\u021B\u015E\u015F\u0162\u0163]'
+        if ([regex]::Matches($a, $roAcc).Count -lt [regex]::Matches($o, $roAcc).Count) { return @($false, 'accents lost') }
+    }
+    elseif ((Get-NonAscii $a) -lt (Get-NonAscii $o)) { return @($false, 'accents lost') }
     # rc13: our other read of the same rows says exactly what the AI says: two readers of three agree
     if ([string]$sr.AltText -ne '' -and (& $norm ([string]$sr.AltText)) -ceq $a) { return @($true, 'two reads agree') }
     if ([WordCheck]::Ready -and (Test-AiJunkFix $o $a $sr)) { return @($true, 'fixed a word ours could not read') }
@@ -2789,6 +3572,20 @@ function Test-AiText([string]$ours, [string]$ai, $sr) {
             foreach ($v in $ow) { $d = [PgsReader]::Lev($w, $v); if ($d -lt $bestD) { $bestD = $d } }
             if ($bestD -gt [math]::Max(1, [math]::Floor($w.Length / 3))) { return @($false, ('added "' + $w + '"')) }
         }
+        # rc11, Romanian: a word added next to the one it copies, which the AI also kept, is the same ink read
+        # twice ["c\u0103 sunt" -> "c\u0103 s\u0103 sunt"]
+        if ($script:OcrLang -eq 'ro') {
+            $aw = @(Get-OcrWords $a)
+            if ($aw.Count -gt $ow.Count) {
+                for ($q = 0; $q -lt $aw.Count; $q++) {
+                    if ($ow -contains $aw[$q]) { continue }
+                    foreach ($nb in @(($q - 1), ($q + 1))) {
+                        if ($nb -lt 0 -or $nb -ge $aw.Count -or $ow -notcontains $aw[$nb]) { continue }
+                        if ([PgsReader]::Lev((Remove-Accents $aw[$q]), (Remove-Accents $aw[$nb])) -le 1) { return @($false, ('added "' + $aw[$q] + '"')) }
+                    }
+                }
+            }
+        }
         return @($true, 'fixed')
     }
     # we left ink unread: the AI may add words, as long as they fit that ink
@@ -2797,6 +3594,138 @@ function Test-AiText([string]$ours, [string]$ai, $sr) {
     if ($ac -lt $oc * 0.85 - 2) { return @($false, 'shorter than ours') }
     if ($y.Length -gt 0 -and [PgsReader]::Lev($x, $y) -gt ($y.Length - $x.Length) + [math]::Max(2, $x.Length * 0.3)) { return @($false, 'too different') }
     return @($true, 'filled in')
+}
+
+# 1.2.1, Romanian: the AI's changes taken word by word instead of the whole line. GLM-OCR often drops
+# Romanian accents [s-comma, a-breve] and now and then garbles a short word ["sa\u0103", "ca \u0103"], which
+# made the whole line wrong or refused. Each of our words is paired with the AI word that matches it
+# without accents; then
+#   - the same word with other accents: ours, unless only the AI's is a real word ["\u00EEntelegeti" ->
+#     "\u00EEn\u021Belegeti"]
+#   - another word: the AI's when it is a real word ["solului" -> "so\u021Bului"], ours when it is not
+#   - an AI word with no partner: kept only when it is a real word [the stray "\u0103" goes]
+#   - one of our words the AI left out: kept
+# The result is checked by Test-AiText like any AI read.
+function Remove-Accents([string]$s) {
+    $d = $s.Normalize([System.Text.NormalizationForm]::FormD)
+    return ([regex]::Replace($d, '\p{Mn}', '')).ToLowerInvariant()
+}
+
+# rc3, Romanian: "Ia" [the verb "take"] where a sentence starts stays as we read it; the AI reads it as "La"
+# or "la" ["Ia banii \u0103\u0219tia", "Ia loc.", "Da. Ia s\u0103 vedem!", "Ia-i m\u00E2na"]. The words that start
+# sentences are paired line by line, ours against the final text.
+function Restore-RoIa([string]$ours, [string]$final) {
+    if ($ours -notmatch '\bIa\b') { return $final }
+    $ol = @($ours -split "`n"); $fl = @($final -split "`n")
+    if ($ol.Count -ne $fl.Count) { return $final }
+    $rx = '(?:^|[\.!\?\u2026]["\u201D]?\s+|^\s*-\s*)(\p{L}+)'
+    for ($i = 0; $i -lt $fl.Count; $i++) {
+        $om = @([regex]::Matches($ol[$i], $rx)); $fm = @([regex]::Matches($fl[$i], $rx))
+        if ($om.Count -ne $fm.Count) { continue }
+        # rc4: a line that carries on the one above does not start a sentence
+        $carry = ($i -gt 0 -and $fl[$i - 1] -notmatch '[\.!\?\u2026:"\u201D\]\)]\s*$' -and $fl[$i] -notmatch '^\s*-')
+        for ($k = $fm.Count - 1; $k -ge 0; $k--) {
+            if ($carry -and $fm[$k].Index -eq 0) { continue }
+            $og = $om[$k].Groups[1]; $fg = $fm[$k].Groups[1]
+            if ($og.Value -ceq 'Ia' -and ($fg.Value -ceq 'La' -or $fg.Value -ceq 'la')) {
+                $fl[$i] = $fl[$i].Substring(0, $fg.Index) + 'Ia' + $fl[$i].Substring($fg.Index + $fg.Length)
+            }
+        }
+    }
+    return ($fl -join "`n")
+}
+
+function Merge-AiWords([string]$ours, [string]$ai) {
+    $om = @([regex]::Matches($ours, "[\p{L}\p{N}][\p{L}\p{N}'\u2019]*"))
+    $at = @(Get-OcrTokens $ai)
+    if ($om.Count -eq 0 -or $at.Count -eq 0) { return $ai }
+    $ot = @($om | ForEach-Object { $_.Value })
+    $spans = Get-TokenDiff ([string[]]@($ot | ForEach-Object { $_.ToLowerInvariant() })) ([string[]]@($at | ForEach-Object { $_.ToLowerInvariant() }))
+    if ($spans.Count -eq 0) { return $ai }
+    $repl = @{}; $ins = @{}; $drop = @{}
+    $addIns = { param([int]$key, [string]$w) if (-not (Test-OcrJunk $w)) { if (-not $ins.ContainsKey($key)) { $ins[$key] = @() }; $ins[$key] += $w } }
+    foreach ($sp in $spans) {
+        $j = [int]$sp[2]
+        # rc11: our words there are all junk and none is near an AI word: the AI's words take their place
+        # ["v rernea" -> "vremea", "CLI" -> "cu"], instead of going in next to them
+        if ($script:OcrLang -eq 'ro' -and [int]$sp[1] -gt [int]$sp[0] -and [int]$sp[3] -gt [int]$sp[2]) {
+            $runA = @($at[[int]$sp[2]..([int]$sp[3] - 1)]); $runO = @($ot[[int]$sp[0]..([int]$sp[1] - 1)])
+            $swap = $true
+            for ($i = [int]$sp[0]; $i -lt [int]$sp[1] -and $swap; $i++) {
+                if (-not (Test-OcrJunk $ot[$i]) -or (Test-RoKeptLetter $ours $om[$i])) { $swap = $false; break }
+                $ob = (Remove-Accents $ot[$i]).ToLowerInvariant()
+                foreach ($aw in $runA) { if ([PgsReader]::Lev((Remove-Accents $aw).ToLowerInvariant(), $ob) -le [math]::Max(1, [math]::Floor($ob.Length / 3))) { $swap = $false } }
+            }
+            if ($swap) { foreach ($aw in $runA) { if (-not (Test-OcrGood $aw)) { $swap = $false } } }
+            if ($swap -and ($runA -join '').Length -gt [math]::Max(4, ($runO -join '').Length * 2 + 2)) { $swap = $false }
+            if ($swap) {
+                $repl[[int]$sp[0]] = ($runA -join ' ')
+                for ($i = [int]$sp[0] + 1; $i -lt [int]$sp[1]; $i++) { $drop[$i] = 1 }
+                continue
+            }
+        }
+        for ($i = [int]$sp[0]; $i -lt [int]$sp[1]; $i++) {
+            $o = $ot[$i]; $ob = Remove-Accents $o
+            $hit = -1
+            for ($k = $j; $k -lt [int]$sp[3]; $k++) {
+                $ab = Remove-Accents $at[$k]
+                if ($ab -eq $ob -or [PgsReader]::Lev($ab, $ob) -le [math]::Max(1, [math]::Floor($ob.Length / 3))) { $hit = $k; break }
+            }
+            if ($hit -lt 0) { continue }
+            for ($k = $j; $k -lt $hit; $k++) { & $addIns $i $at[$k] }
+            $a = $at[$hit]
+            $pick = $o
+            # rc11: our "s-a", "l-am" stay [see Test-RoKeptLetter]
+            if (Test-RoKeptLetter $ours $om[$i]) { $j = $hit + 1; continue }
+            if ((Remove-Accents $a) -eq $ob) {
+                if ((Test-OcrJunk $o) -and -not (Test-OcrJunk $a)) { $pick = $a }
+            }
+            elseif (Test-OcrGood $a) { $pick = $a }
+            # rc5, Romanian: our I read by the AI as l ["Ie\u0219i" -> "Le\u0219i"] only when the AI's word is a word and
+            # ours is not
+            $ilSwap = ($script:OcrLang -eq 'ro' -and $o.Length -ge 2 -and $a.Length -eq $o.Length -and $o.Substring(1) -eq $a.Substring(1))
+            # [rc6: refused only when ours is a word and the AI's is not; "Ioc" -> "loc", "D-Ie" -> "D-le" go through]
+            if ($ilSwap -and $o[0] -ceq 'I' -and ($a[0] -ceq 'l' -or $a[0] -ceq 'L')) {
+                if ((Test-Word ('i' + $o.Substring(1))) -and -not (Test-Word $a.ToLowerInvariant())) { $pick = $o }
+                # rc7: Romanian words that start with Ie [Ieri, Ie\u0219i, Iepure, Ierta\u021Bi] stay: the AI read "Ie\u0219i" as
+                # "le\u0219i" though both read the capital the same; a lone "Ie" [D-Ie] is still the AI's to fix
+                if ($o -cmatch '^Ie\p{L}') { $pick = $o }
+            }
+            if ($pick -cne $o) {
+                # our capital stays [the case rules see the line as we read it]; rc5: but our small l read for
+                # the AI's capital I is the capital ["lggy" -> "Iggy", not "iggy"]
+                if ($ilSwap -and $o[0] -ceq 'l' -and $a[0] -ceq 'I') { }
+                # rc11: our capital I read by the AI as l inside a sentence is the small l ["m\u0103 Ia\u0219i" -> "m\u0103
+                # la\u0219i", not "L..."]
+                elseif ($ilSwap -and $o[0] -ceq 'I' -and $a[0] -ceq 'l' -and [regex]::IsMatch($ours.Substring(0, $om[$i].Index), '\p{Ll}[,;]?\s+$')) { }
+                elseif ($o -cmatch '^\p{Lu}') { $pick = $pick.Substring(0, 1).ToUpperInvariant() + $pick.Substring(1) }
+                elseif ($o -cmatch '^\p{Ll}') { $pick = $pick.Substring(0, 1).ToLowerInvariant() + $pick.Substring(1) }
+                $repl[$i] = $pick
+            }
+            $j = $hit + 1
+        }
+        for ($k = $j; $k -lt [int]$sp[3]; $k++) { & $addIns ([int]$sp[1]) $at[$k] }
+    }
+    if ($repl.Count -eq 0 -and $ins.Count -eq 0 -and $drop.Count -eq 0) { return $ours }
+    $sb = New-Object System.Text.StringBuilder
+    $last = 0
+    for ($i = 0; $i -lt $om.Count; $i++) {
+        $gap = $ours.Substring($last, $om[$i].Index - $last)
+        if ($drop.ContainsKey($i)) {
+            if ($gap.Trim() -ne '') { [void]$sb.Append($gap.Trim()) }
+            $last = $om[$i].Index + $om[$i].Length
+            continue
+        }
+        [void]$sb.Append($gap)
+        if ($ins.ContainsKey($i)) { [void]$sb.Append((@($ins[$i]) -join ' ') + ' ') }
+        if ($repl.ContainsKey($i)) { [void]$sb.Append([string]$repl[$i]) } else { [void]$sb.Append($om[$i].Value) }
+        $last = $om[$i].Index + $om[$i].Length
+    }
+    if ($ins.ContainsKey($om.Count)) {
+        [void]$sb.Append(' ' + (@($ins[$om.Count]) -join ' '))
+    }
+    [void]$sb.Append($ours.Substring($last))
+    return $sb.ToString()
 }
 
 # rc13: what our read is sure of and the AI leaves out goes back into the AI's lines: a music note at the
@@ -2812,6 +3741,12 @@ function Copy-LineMarks([string]$ours, [string]$ai) {
         $os = [regex]::Match($o, '(?:\s*\u266A)+$').Value; $as = [regex]::Match($a, '(?:\s*\u266A)+$').Value
         if ($os -ne '' -and $as -eq '') { $a = $a + $os }
         $oc = $o.Substring(0, $o.Length - $os.Length).TrimEnd(); $ac = $a.Substring(0, $a.Length - ([regex]::Match($a, '(?:\s*\u266A)+$').Value).Length).TrimEnd()
+        # rc11, Romanian: our comma at the end of a line, where the AI ends the same word with nothing
+        # ["potrivit, / la momentul"]
+        if ($script:OcrLang -eq 'ro') {
+            $oq = [regex]::Match($oc, '(\p{L}+),$'); $aq = [regex]::Match($ac, '(\p{L}+)$')
+            if ($oq.Success -and $aq.Success -and $oq.Groups[1].Value -eq $aq.Groups[1].Value) { $a = $ac + ',' + $a.Substring($ac.Length); $ac = $ac + ',' }
+        }
         $om = [regex]::Match($oc, '(\p{L}+)(--|\.\.\.|\u2026)$'); $am = [regex]::Match($ac, '(\p{L}+)\.$')
         if ($om.Success -and $am.Success -and $om.Groups[1].Value -eq $am.Groups[1].Value) {
             $a = $ac.Substring(0, $ac.Length - 1) + $om.Groups[2].Value + $a.Substring($ac.Length)
@@ -2827,6 +3762,16 @@ function Format-SrtTime([long]$ticks90k) {
     $m = [math]::Floor($ms / 60000); $ms -= $m * 60000
     $s = [math]::Floor($ms / 1000); $ms -= $s * 1000
     return ('{0:00}:{1:00}:{2:00},{3:000}' -f $h, $m, $s, $ms)
+}
+
+# rc15: the run's steps for the window [stage.txt in the work folder, one line a step; a step that goes on
+# updates its own line: "Windows OCR: subtitle 120 of 1163"]
+$script:OcrStage = $null
+$script:OcrStageFile = ''
+function Set-OcrStage([string]$key, [string]$text) {
+    if ($null -eq $script:OcrStage -or $script:OcrStageFile -eq '') { return }
+    $script:OcrStage[$key] = $text
+    try { [System.IO.File]::WriteAllText($script:OcrStageFile, ((@($script:OcrStage.Values) -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false))) } catch { }
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -2845,6 +3790,11 @@ function Invoke-Ocr {
     if ($tracks.Count -eq 0) { throw 'No subtitle track to read.' }
     $test = ($OcrTest -eq 1)
     $ai = $null
+    $script:OcrInk = ($OcrInk -eq 1)
+    $heavyRun = $null
+    $script:OcrStage = [ordered]@{}
+    $script:OcrStageFile = Join-Path $OcrDir 'stage.txt'
+    $stamp = { (Get-Date).ToString('HH:mm:ss') + '  ' }
     try {
         Add-PgsType
         # 1. the image subtitles out of the film, all tracks in one pass [the test: the first 20 minutes]
@@ -2854,7 +3804,9 @@ function Invoke-Ocr {
         $fa += @('-i', $Source)
         foreach ($t in $tracks) { $fa += @('-map', ('0:s:' + $t[0]), '-c', 'copy', '-f', 'sup', (Join-Path $OcrDir ('sub_' + $t[0] + '.sup'))) }
         Say ('  Copying {0} image subtitle track(s) out of the film...' -f $tracks.Count)
+        Set-OcrStage 'copy' ((& $stamp) + 'Copying the picture subtitles out of the film...')
         $er = Invoke-Native $ff $fa
+        Set-OcrStage 'copy' ((& $stamp) + 'Picture subtitles copied out of the film.')
         # 2. the AI reader, once for all tracks
         $aiNote = 'off'
         if ($OcrAi -eq 1) {
@@ -2862,12 +3814,17 @@ function Invoke-Ocr {
             if ([int]$tier.Slots -le 0) { $aiNote = [string]$tier.Note }
             else {
                 $r = Start-AiOcr $OcrDir $tier
-                if ($r -is [hashtable]) { $ai = $r; $aiNote = 'on, ' + [string]$tier.Note } else { $aiNote = 'not used: ' + [string]$r }
+                if ($r -is [hashtable]) { $ai = $r; $aiTier = $tier; $aiNote = 'on, ' + [string]$tier.Note } else { $aiNote = 'not used: ' + [string]$r }
             }
             Say ('  AI OCR [GLM-OCR]: ' + $aiNote)
+            Set-OcrStage 'ai' ((& $stamp) + 'AI OCR [GLM-OCR]: ' + $aiNote)
         }
+        $trackNo = 0
         foreach ($t in $tracks) {
+            $trackNo++
             $k = $t[0]
+            # rc13: the heavier AI took the graphics card for the track before: GLM-OCR comes back
+            if ($null -ne $aiTier -and $null -eq $ai) { $r = Start-AiOcr $OcrDir $aiTier; if ($r -is [hashtable]) { $ai = $r } }
             $sup = Join-Path $OcrDir ('sub_' + $k + '.sup')
             $sumFile = Join-Path $OcrDir ('sub_' + $k + '.txt')
             $srt = Join-Path $OcrDir ('sub_' + $k + '.srt')
@@ -2887,6 +3844,26 @@ function Invoke-Ocr {
                 continue
             }
             $pre = ([string]$eng[1]).Split('-')[0].ToLowerInvariant()
+            $script:OcrLang = $pre
+            # rc6: the learned fixes of this language, when they are switched on
+            $script:OcrLearned = $null
+            $learnNote = ''
+            # rc10: the word base of this language
+            $script:OcrWordBase = $false
+            if ($OcrWords -eq 1) {
+                try {
+                    Add-CachedType 'RazWordBase' $WordBaseSource
+                    $nwb = [RazWordBase]::Load((Get-OcrDbDir $t[1]))
+                    if ($nwb -gt 0) { $script:OcrWordBase = $true }
+                    $learnNote = (('Word base [from SRT files]: {0} words, {1} pairs. ' -f $nwb, [RazWordBase]::Pairs) + $learnNote).Trim()
+                }
+                catch { $script:OcrWordBase = $false }
+            }
+            if ($OcrFixes -eq 1) {
+                try { $script:OcrLearned = Read-OcrLearned $t[1] } catch { $script:OcrLearned = $null }
+                $nf = 0; if ($null -ne $script:OcrLearned) { $nf = $script:OcrLearned.Count }
+                $learnNote = ($learnNote + ' ' + ('Learned fixes [from earlier reads against reference SRTs]: {0}.' -f $nf)).Trim()
+            }
             $dict = Open-WordCheck ([string]$eng[1]) $pre
             $dictNote = 'no dictionary'; if ($dict -ne '') { $dictNote = 'dictionary ' + $dict }
             $max = 0; if ($test) { $max = 40 }
@@ -2895,9 +3872,17 @@ function Invoke-Ocr {
             $maxDim = 2600
             try { $md = [int][Windows.Media.Ocr.OcrEngine]::MaxImageDimension; if ($md -gt 100) { $maxDim = $md } } catch { }
             Say ('  Track {0} [{1}]: reading {2} subtitles with Windows OCR [{3}, {4}]...' -f $k, $t[1], $evs.Count, $eng[1], $dictNote)
+            $tp0 = ''; if ($tracks.Count -gt 1) { $tp0 = ('Track {0}: ' -f $k) }
+            $notes = @()
+            if ($script:OcrInk -and $pre -eq 'ro') { $notes += 'accents from the picture' }
+            if ($script:OcrWordBase) { $notes += 'word base' }
+            if ($null -ne $script:OcrLearned) { $notes += 'learned fixes' }
+            $extra = ''; if ($notes.Count -gt 0) { $extra = ', ' + ($notes -join ', ') }
+            Set-OcrStage ([string]$k + '.read') ((& $stamp) + $tp0 + ('Windows OCR [{0}, {1}{2}]: starting, {3} subtitles...' -f $eng[1], $dictNote, $extra, $evs.Count))
+            $aiGot = 0
             # 3. every subtitle read [rows read again where ink was left out, the AI's second read]
             $raw = New-Object System.Collections.Generic.List[object]
-            $i = 0; $reread = 0; $italic = 0; $marks = 0; $wordFix = 0
+            $i = 0; $reread = 0; $italic = 0; $marks = 0; $wordFix = 0; $inkFix = 0
             # rc13: AI reads in flight [@(row or event number, task, picture)]. Reading every line, the
             # pictures go out ahead of Windows OCR [twice as many as the server has slots, so the graphics
             # card always has the next one]; reading only unsure lines, they follow our read.
@@ -2914,16 +3899,17 @@ function Invoke-Ocr {
                     }
                     while ($flight.Count -gt 0 -and $flight.Peek()[1].IsCompleted) {
                         $f = $flight.Dequeue()
-                        try { $aiRes[[int]$f[0]] = @(Get-AiReply $f[1]) } catch { }
+                        try { $aiRes[[int]$f[0]] = @(Get-AiReply $f[1]); $aiGot++ } catch { }
                         Remove-Quiet $f[2]
                     }
                 }
                 $i++
                 $png = Join-Path $OcrDir ('img_' + $k + '_' + $i + '.png')
                 $sr = $null
-                try { $sr = Read-Subtitle $eng[0] $ev $png $maxDim; $reread += [int]$sr.Reread; $italic += [int]$sr.Italic; $marks += [int]$sr.Marks; $wordFix += [int]$sr.WordFix }
+                try { $sr = Read-Subtitle $eng[0] $ev $png $maxDim; $reread += [int]$sr.Reread; $italic += [int]$sr.Italic; $marks += [int]$sr.Marks; $wordFix += [int]$sr.WordFix; $inkFix += [int]$sr.InkFix }
                 catch { $sr = @{ Lines = @(); Rows = 0; InkCols = 0; RowH = 0.0; Uncovered = 0.0; Reread = 0; Italic = 0; Marks = 0; Specks = 0; Gaps = @(); Alt = @(); HasAlt = $false; WordFix = 0 } }
-                $row = @($ev, $sr, $null)
+                # [rc13: our read, the AI's, Tesseract's, the heavier AI's]
+                $row = @($ev, $sr, $null, $null, $null)
                 $raw.Add($row)
                 if ($null -ne $ai -and -not $aiAhead) {
                     # on smaller PCs only the lines our read is unsure of [nothing read, ink left out, odd words]
@@ -2938,11 +3924,15 @@ function Invoke-Ocr {
                     }
                     while ($flight.Count -ge [math]::Max(1, [int]$ai.Slots)) {
                         $f = $flight.Dequeue()
-                        try { $f[0][2] = @(Get-AiReply $f[1]) } catch { }
+                        try { $f[0][2] = @(Get-AiReply $f[1]); $aiGot++ } catch { }
                         Remove-Quiet $f[2]
                     }
                 }
-                if (($i % 10) -eq 0 -or $i -eq $evs.Count) { try { [System.IO.File]::WriteAllText($progFile, ([string]$i + '|' + $evs.Count), $Utf8) } catch { } }
+                if (($i % 10) -eq 0 -or $i -eq $evs.Count) {
+                    try { [System.IO.File]::WriteAllText($progFile, ([string]$i + '|' + $evs.Count), $Utf8) } catch { }
+                    Set-OcrStage ([string]$k + '.read') ((& $stamp) + $tp0 + ('Windows OCR [{0}, {1}{2}]: subtitle {3} of {4}' -f $eng[1], $dictNote, $extra, $i, $evs.Count))
+                    if ($null -ne $ai) { $aiMode = 'only the lines our read is unsure of'; if ($aiAhead) { $aiMode = 'every line' }; Set-OcrStage ([string]$k + '.ai') ((& $stamp) + $tp0 + ('AI OCR [GLM-OCR, {0}]: {1} read' -f $aiMode, $aiGot)) }
+                }
                 if (($i % 20) -eq 0) { [Console]::Error.Write(("`r  Track {0}: {1} of {2}   " -f $k, $i, $evs.Count)) }
             }
             # the rest of the AI reads [every-line mode: also the ones not sent yet]
@@ -2955,19 +3945,108 @@ function Invoke-Ocr {
                     }
                     if ($flight.Count -eq 0) { break }
                     $f = $flight.Dequeue()
-                    try { $aiRes[[int]$f[0]] = @(Get-AiReply $f[1]) } catch { }
+                    try { $aiRes[[int]$f[0]] = @(Get-AiReply $f[1]); $aiGot++ } catch { }
                     Remove-Quiet $f[2]
                     $aiDone = [int]$f[0] + 1
+                    if (($aiDone % 10) -eq 0) { Set-OcrStage ([string]$k + '.ai') ((& $stamp) + $tp0 + ('AI OCR [GLM-OCR, every line]: {0} of {1} read' -f $aiGot, $evs.Count)) }
                     if (($aiDone % 20) -eq 0) { [Console]::Error.Write(("`r  Track {0}: AI {1} of {2}   " -f $k, $aiDone, $evs.Count)) }
                 }
                 for ($q = 0; $q -lt $raw.Count; $q++) { if ($null -ne $aiRes[$q]) { $raw[$q][2] = $aiRes[$q] } }
             }
             while ($flight.Count -gt 0) {
                 $f = $flight.Dequeue()
-                try { $f[0][2] = @(Get-AiReply $f[1]) } catch { }
+                try { $f[0][2] = @(Get-AiReply $f[1]); $aiGot++ } catch { }
                 Remove-Quiet $f[2]
             }
+            Set-OcrStage ([string]$k + '.read') ((& $stamp) + $tp0 + ('Windows OCR [{0}, {1}{2}]: {3} subtitles read, {4} rows or pieces read a second time.' -f $eng[1], $dictNote, $extra, $evs.Count, $reread))
+            if ($null -ne $ai) { Set-OcrStage ([string]$k + '.ai') ((& $stamp) + $tp0 + ('AI OCR [GLM-OCR]: {0} subtitles read.' -f $aiGot)) }
+            # 3b. rc13: the subtitles in doubt [our read unsure or empty, or the AI read other words], read
+            #     again by Tesseract and the heavier AI [each only when it is there and switched on]
+            $tessNote = ''; $heavyNote = ''; $tessN = 0; $heavyN = 0
+            $tl = ''; $tdir = ''
+            if ($OcrTess -eq 1) {
+                if (-not (Test-TessReady)) { $tessNote = 'not downloaded [Setup > Tesseract]' }
+                else {
+                    $tl = Get-TessLang $t[1]; if ($tl -eq '') { $tl = Get-TessLang $pre }
+                    $tdir = Get-TessDataDir $tl
+                    if ($tdir -eq '') { $tessNote = ('no Tesseract model for "{0}" [Setup > Tesseract downloads the common ones]' -f $t[1]) }
+                }
+            }
+            $hvTier = $null
+            if ($OcrHeavy -eq 1) {
+                $hvTier = Get-AiHeavyTier (Get-LangName $t[1])
+                if ($hvTier -isnot [hashtable]) { $heavyNote = 'not used: ' + [string]$hvTier; $hvTier = $null }
+            }
+            if ($OcrTess -eq 1 -and $tessNote -ne '') { Set-OcrStage ([string]$k + '.tess') ((& $stamp) + $tp0 + 'Tesseract: ' + $tessNote) }
+            if ($OcrHeavy -eq 1 -and $heavyNote -ne '') { Set-OcrStage ([string]$k + '.heavy') ((& $stamp) + $tp0 + 'Heavier AI: ' + $heavyNote) }
+            $doubt = @()
+            if ($tdir -ne '' -or $null -ne $hvTier) {
+                [Console]::Error.Write(("`r  Track {0}: finding the subtitles in doubt   " -f $k))
+                Set-OcrStage ([string]$k + '.doubt') ((& $stamp) + $tp0 + 'Finding the subtitles in doubt [our read unsure, or the AI read other words]...')
+                for ($q = 0; $q -lt $raw.Count; $q++) {
+                    $x = $raw[$q]
+                    $c0 = $null; try { $c0 = Repair-OcrText ([string[]]@($x[1].Lines)) $pre '' } catch { }
+                    if ($null -eq $c0) { continue }
+                    $d = ([bool]$c0[1] -or @($x[1].Lines).Count -eq 0 -or [double]$x[1].Uncovered -gt 0.03)
+                    if (-not $d -and $null -ne $x[2] -and @($x[2]).Count -gt 0) {
+                        $a0 = $null; try { $a0 = Repair-OcrText ([string[]]@($x[2])) $pre '' } catch { }
+                        if ($null -ne $a0) { $d = ((([string]$a0[0]) -replace '[^\p{L}\p{N}]', '').ToLowerInvariant() -cne (([string]$c0[0]) -replace '[^\p{L}\p{N}]', '').ToLowerInvariant()) }
+                    }
+                    if ($d) { $doubt += $q }
+                }
+                Set-OcrStage ([string]$k + '.doubt') ((& $stamp) + $tp0 + ('Subtitles in doubt: {0} of {1}, read again below.' -f $doubt.Count, $raw.Count))
+            }
+            if ($tdir -ne '' -and $doubt.Count -gt 0) {
+                [Console]::Error.Write(("`r  Track {0}: Tesseract, {1} subtitles   " -f $k, $doubt.Count))
+                Set-OcrStage ([string]$k + '.tess') ((& $stamp) + $tp0 + ('Tesseract [{0}]: reading {1} subtitles on the CPU...' -f $tl, $doubt.Count))
+                $tp = @()
+                foreach ($q in $doubt) {
+                    $f = Join-Path $OcrDir ('tess_' + $k + '_' + $q + '.png')
+                    try { $tev = [PgsReader]::StraightRows($raw[$q][0]); [PgsReader]::SavePng($tev, $f, (Get-OcrScale $tev 1.5 $maxDim)) } catch { }
+                    $tp += $f
+                }
+                $tr = $null
+                try { $tr = Read-TessBatch ([string[]]$tp) $tl $tdir $OcrDir ([string]$k) } catch { $tessNote = 'did not run [' + (Clean-Text $_.Exception.Message) + ']' }
+                if ($null -ne $tr) {
+                    for ($q = 0; $q -lt $doubt.Count; $q++) { if ($null -ne $tr[$q]) { $raw[$doubt[$q]][3] = @($tr[$q]); $tessN++ } }
+                    $tessNote = ('Tesseract [{0}]: read again {1} subtitles in doubt.' -f $tl, $tessN)
+                }
+                foreach ($f in $tp) { Remove-Quiet $f }
+                $tn = $tessNote; if ($tn -notmatch '^Tesseract') { $tn = 'Tesseract: ' + $tn }
+                Set-OcrStage ([string]$k + '.tess') ((& $stamp) + $tp0 + $tn)
+            }
+            if ($null -ne $hvTier -and $doubt.Count -gt 0) {
+                [Console]::Error.Write(("`r  Track {0}: heavier AI, {1} subtitles   " -f $k, $doubt.Count))
+                # the graphics card for the heavier AI alone
+                Set-OcrStage ([string]$k + '.heavy') ((& $stamp) + $tp0 + ('Heavier AI [{0}]: loading the model on the graphics card...' -f [string]$hvTier.Paths.Name))
+                if ($null -ne $ai) { Stop-AiOcr $ai; $ai = $null; Start-Sleep -Milliseconds 800 }
+                $heavyRun = Start-AiOcr $OcrDir $hvTier $hvTier.Paths
+                if ($heavyRun -is [hashtable]) {
+                    $hq = New-Object System.Collections.Generic.Queue[object]
+                    $qi = 0
+                    while ($qi -lt $doubt.Count -or $hq.Count -gt 0) {
+                        while ($qi -lt $doubt.Count -and $hq.Count -lt [int]$heavyRun.Slots) {
+                            $q = $doubt[$qi]; $qi++
+                            $f = Join-Path $OcrDir ('hv_' + $k + '_' + $q + '.png')
+                            try { $hev = [PgsReader]::StraightRows($raw[$q][0]); [PgsReader]::SavePng($hev, $f, (Get-OcrScale $hev 1.5 $maxDim)); $hq.Enqueue(@($q, (Send-AiOcr $heavyRun $f), $f)) } catch { Remove-Quiet $f }
+                        }
+                        if ($hq.Count -eq 0) { break }
+                        $hf = $hq.Dequeue()
+                        try { $raw[[int]$hf[0]][4] = @(Get-AiReply $hf[1]); $heavyN++ } catch { }
+                        Remove-Quiet $hf[2]
+                        if (($heavyN % 10) -eq 0) { [Console]::Error.Write(("`r  Track {0}: heavier AI {1} of {2}   " -f $k, $heavyN, $doubt.Count)) }
+                        if (($heavyN % 2) -eq 0) { Set-OcrStage ([string]$k + '.heavy') ((& $stamp) + $tp0 + ('Heavier AI [{0}]: {1} of {2} read' -f [string]$hvTier.Paths.Name, $heavyN, $doubt.Count)) }
+                    }
+                    $heavyNote = ('Heavier AI [{0}]: read again {1} subtitles in doubt.' -f [string]$hvTier.Note, $heavyN)
+                }
+                else { $heavyNote = 'not used: ' + [string]$heavyRun }
+                Stop-AiOcr $heavyRun; $heavyRun = $null
+                $hn = $heavyNote; if ($hn -notmatch '^Heavier') { $hn = 'Heavier AI: ' + $hn }
+                Set-OcrStage ([string]$k + '.heavy') ((& $stamp) + $tp0 + $hn)
+            }
             [Console]::Error.Write(("`r  Track {0}: fixing the text   " -f $k))
+            Set-OcrStage ([string]$k + '.fix') ((& $stamp) + $tp0 + 'Fixing the text [the rules, the readers that agree, the AI check]...')
+            $aiOn = ($null -ne $aiTier -or $heavyN -gt 0 -or $tessN -gt 0)
             # 4. the track's bracket style [SDH: [sounds] or (sounds)], then every subtitle fixed
             $sq = 0; $rd = 0
             foreach ($x in $raw) { $j = ($x[1].Lines -join ' '); $sq += ([regex]::Matches($j, '[\[\]]')).Count; $rd += ([regex]::Matches($j, '[\(\)]')).Count }
@@ -2990,7 +4069,7 @@ function Invoke-Ocr {
             # rc13: the film's names from the plain reads, so the AI check knows them too
             $script:OcrNames = $null
             try { $script:OcrNames = (Learn-TrackCase ([string[]]@($raw | ForEach-Object { (@($_[1].Lines) -join "`n") }))).Names } catch { }
-            $n = 0; $empty = 0; $unsure = 0; $aiUsed = 0; $aiNo = 0
+            $n = 0; $empty = 0; $unsure = 0; $aiUsed = 0; $aiNo = 0; $voteN = 0
             $prevText = ''; $prevEnd = -1L
             $entries = New-Object System.Collections.Generic.List[object]
             $testLines = New-Object System.Collections.Generic.List[string]
@@ -3007,10 +4086,42 @@ function Invoke-Ocr {
                 # rc13: the other read of rows read twice [stood upright or not], fixed the same way, for the AI check
                 $sr.AltText = ''
                 if ([bool]$sr.HasAlt) { try { $sr.AltText = [string](Repair-OcrText ([string[]]@($sr.Alt)) $pre $style)[0] } catch { } }
-                if ($null -ne $x[2] -and @($x[2]).Count -gt 0) {
-                    $ra = Repair-OcrText ([string[]](Align-AiLines ([string[]]@($x[2])) ([string[]]@($txt -split "`n")))) $pre $style
+                # rc13: the other readers [Tesseract; the AI's read when the heavier AI read the line too], fixed
+                # like ours, then their words where two of them agree against ours
+                $sr.TessText = ''
+                $glmTxt = ''
+                $aiLines = $x[2]
+                if ($null -ne $x[3] -and @($x[3]).Count -gt 0) { try { $sr.TessText = [string](Repair-OcrText ([string[]](Align-AiLines ([string[]]@($x[3])) ([string[]]@($txt -split "`n")))) $pre $style)[0] } catch { } }
+                if ($null -ne $x[4] -and @($x[4]).Count -gt 0) {
+                    if ($null -ne $x[2] -and @($x[2]).Count -gt 0) { try { $glmTxt = [string](Repair-OcrText ([string[]](Align-AiLines ([string[]]@($x[2])) ([string[]]@($txt -split "`n")))) $pre $style)[0] } catch { } }
+                    $aiLines = $x[4]
+                }
+                if ($sr.TessText -ne '' -or $glmTxt -ne '' -or ($null -ne $aiLines -and @($aiLines).Count -gt 0)) {
+                    $aiTxt0 = ''
+                    if ($null -ne $aiLines -and @($aiLines).Count -gt 0) { try { $aiTxt0 = [string](Repair-OcrText ([string[]](Align-AiLines ([string[]]@($aiLines)) ([string[]]@($txt -split "`n")))) $pre $style)[0] } catch { } }
+                    if ($sr.TessText -ne '' -or $glmTxt -ne '') {
+                        $vb = $txt
+                        try { $txt = Merge-Votes $txt ([string[]]@($aiTxt0, $sr.TessText, $glmTxt)) } catch { $txt = $vb }
+                        if ($txt -cne $vb) { $script:OcrTrace = $trace; Add-OcrTrace 'readers agree' $vb $txt; $script:OcrTrace = $null; $voteN++ }
+                    }
+                }
+                if ($null -ne $aiLines -and @($aiLines).Count -gt 0) {
+                    $ra = Repair-OcrText ([string[]](Align-AiLines ([string[]]@($aiLines)) ([string[]]@($txt -split "`n")))) $pre $style
+                    # 1.2.1, Romanian: the AI's words taken one by one [its lost accents and garbled words left out];
+                    # when that changes none of its words, its own text [and punctuation] is checked as before
+                    if ($pre -eq 'ro' -and [WordCheck]::Ready) {
+                        try {
+                            $mg = Merge-AiWords $txt ([string]$ra[0])
+                            if ((($mg -replace '[^\p{L}\p{N}]', '').ToLowerInvariant()) -cne ((([string]$ra[0]) -replace '[^\p{L}\p{N}]', '').ToLowerInvariant())) { $ra = @($mg, $ra[1]) }
+                        }
+                        catch { }
+                    }
                     $chk = Test-AiText $txt ([string]$ra[0]) $sr
-                    if ($chk[0]) { $txt = Copy-LineMarks $txt ([string]$ra[0]); $uns = [bool]$ra[1]; $aiUsed++; $note = '  [AI ' + $chk[1] + ']' }
+                    if ($chk[0]) {
+                        $before = $txt
+                        $txt = Copy-LineMarks $txt ([string]$ra[0]); $uns = [bool]$ra[1]; $aiUsed++; $note = '  [AI ' + $chk[1] + ']'
+                        if ($pre -eq 'ro') { $txt = Restore-RoIa $before $txt }
+                    }
                     elseif ($chk[1] -ne 'same') { $aiNo++; $uns = $true; $note = '  [AI not used: ' + $chk[1] + ' - "' + (([string]$ra[0]) -replace "`n", ' / ') + '"]' }
                 }
                 if ($txt.Trim() -eq '') { $empty++; continue }
@@ -3071,21 +4182,26 @@ function Invoke-Ocr {
                 $mark = ''; if ($en[3]) { $mark = '[?]' }
                 $nt = (($mark + ' ' + ([string]$en[4]).Trim()).Trim()) -replace '\t', ' '
                 # rc13: as read, fixed without the AI, with the AI [blank when the AI did not run], note
-                $aiCol = ''; if ($null -ne $ai) { $aiCol = (($en[2] -replace "`n", ' / ') -replace '\t', ' ') }
+                $aiCol = ''; if ($aiOn) { $aiCol = (($en[2] -replace "`n", ' / ') -replace '\t', ' ') }
                 # 1.2.0: and which step changed which words [without the AI]
                 $steps = ''; if ($null -ne $en[7]) { $steps = ((@($en[7]) -join ' | ') -replace '\t', ' ') }
                 $testLines.Add(((Format-SrtTime $en[0]) + "`t" + (([string]$en[5]) -replace '\t', ' ') + "`t" + ((([string]$en[6]) -replace "`n", ' / ') -replace '\t', ' ') + "`t" + $aiCol + "`t" + $nt + "`t" + $steps))
             }
             [System.IO.File]::WriteAllText($srt, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
-            $aiSum = ''; if ($null -ne $ai) { $aiSum = [string]$aiUsed + '/' + [string]$aiNo }
+            $aiSum = ''; if ($aiOn) { $aiSum = [string]$aiUsed + '/' + [string]$aiNo }
             [System.IO.File]::WriteAllText($sumFile, ('OK|{0}|{1}|{2}|{3}|{4}|{5}|{6}' -f $n, $empty, $unsure, $eng[1], $dictNote, $aiSum, $reread), $Utf8)
             # rc13: every run writes the lines side by side [the test and Read to SRT now show them]
             if ($true) {
                 $span = 'of'; if ($test) { $span = 'from the first' }
                 $head = @(('Track {0} [{1}], Windows OCR {2}, {3}: {4} subtitles read {9} {5}, {6} empty, {7} marked [?] as unsure, {8} rows or pieces read a second time.' -f $k, $t[1], $eng[1], $dictNote, $n, $evs.Count, $empty, $unsure, $reread, $span))
                 $head += ('{0} slanted [italic] rows read stood upright, {1} punctuation marks read from the ink, {2} words read again on their own.' -f $italic, $marks, $wordFix)
-                if ($null -ne $ai) { $head += ('AI OCR [GLM-OCR, {2}]: its read used for {0}, not used for {1} [kept ours, marked [?]].' -f $aiUsed, $aiNo, ($aiNote -replace '^on, ', '')) }
+                if ($script:OcrInk -and $pre -eq 'ro') { $head += ('Accents read from the picture: {0} words.' -f $inkFix) }
+                if ($tessNote -ne '') { if ($tessNote -notmatch '^Tesseract') { $tessNote = 'Tesseract: ' + $tessNote }; $head += $tessNote }
+                if ($heavyNote -ne '') { if ($heavyNote -notmatch '^Heavier') { $heavyNote = 'Heavier AI: ' + $heavyNote }; $head += $heavyNote }
+                if ($voteN -gt 0) { $head += ('Readers agree [two readers or a real word for junk]: {0} lines.' -f $voteN) }
+                if ($null -ne $aiTier) { $head += ('AI OCR [GLM-OCR, {2}]: its read used for {0}, not used for {1} [kept ours, marked [?]].' -f $aiUsed, $aiNo, ($aiNote -replace '^on, ', '')) }
                 elseif ($OcrAi -eq 1) { $head += ('AI OCR ' + $aiNote + '.') }
+                if ($learnNote -ne '') { $head += $learnNote }
                 $head += '#ROWS'
                 [System.IO.File]::WriteAllLines((Join-Path $OcrDir ('test_' + $k + '.txt')), [string[]]($head + $testLines.ToArray()), $Utf8)
             }
@@ -3093,12 +4209,16 @@ function Invoke-Ocr {
             Remove-Quiet $sup
             [Console]::Error.WriteLine('')
             Say ('  Track {0}: {1} subtitles, {2} empty, {3} unsure.' -f $k, $n, $empty, $unsure)
+            $fixDone = ('Done: {0} subtitles, {1} empty, {2} marked [?] as unsure.' -f $n, $empty, $unsure)
+            if ($aiOn) { $fixDone += (' AI read used for {0}, not used for {1}; readers agree on {2}.' -f $aiUsed, $aiNo, $voteN) }
+            Set-OcrStage ([string]$k + '.fix') ((& $stamp) + $tp0 + $fixDone)
         }
         [System.IO.File]::WriteAllText($done, '0', $Utf8)
     }
     catch {
         [System.IO.File]::WriteAllText($done, ('1|' + (Clean-Text $_.Exception.Message)), $Utf8)
+        Set-OcrStage 'error' ((& $stamp) + 'Stopped: ' + (Clean-Text $_.Exception.Message))
         throw
     }
-    finally { Stop-AiOcr $ai }
+    finally { Stop-AiOcr $ai; Stop-AiOcr $heavyRun }
 }

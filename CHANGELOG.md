@@ -1,5 +1,359 @@
 # Changelog
 
+## 1.2.1
+
+Mostly the subtitle reading, plus one grain fix that matters for every grainy film. The release
+candidates below [rc1 to rc19] have every detail; in short:
+
+- **Two more readers for the subtitles in doubt, both optional**: Tesseract [the best models, nine
+  languages] and a heavier AI, Qwen3-VL 8B or 4B by graphics memory. Where the readers agree, the word is
+  fixed; the AI check refuses what the ink, the dictionary or the other readers do not support [in every
+  language: no made-up words, no digits inside words].
+- **Romanian, much closer to English quality**: accents checked from the letter shapes in the picture,
+  ș/ț and î/â, the hyphenated forms [ți-a, s-o, n-am, l-am], quotes, and a word base built from ordinary
+  SRT files that puts back missing accents. All Romanian rules are kept apart from English.
+- **English and SDH**: speaker names [ROY:, WOMAN ON PA:] stay as written and start a sentence, I've / I'm
+  keep their capital, abbreviations [STD, R.I.P.D.] stay, and the words people say [gotta, whoo, 'em] are
+  left alone. The [?] marks dropped from 237 to 12 on a full SDH film.
+- **OCR history and learned fixes**: tracks kept with a reference SRT teach fixes for the next films;
+  stored in ocr_learn, a folder for each language, never touched by updates.
+- **Subtitles page**: the OCR settings, the readers and an OCR log that shows each step live sit in the
+  APP DEFAULTS card; the track list shows about 12 tracks and keeps its width with long file names.
+- **Grain plan fix**: when the texture check decided part of a heavy grain was texture, that part was
+  added to the floor every scene subtracts, and most scenes of a grainy film came out with no grain: no
+  denoise, almost no grain put back and a file up to twice as big. Scenes now subtract the strength
+  ladder's own floor, and the texture check may take off less on heavy grain [Home Alone 2: 80% of the
+  film at level 0 became levels 2-4]. Films where the check agreed are planned as before.
+
+## 1.2.1-rc19
+
+Grain plan [Home Alone 2: 80% of the film got no denoise and ISO 25, about 7 Mb/s]:
+
+- **Scene grain no longer measured against a raised floor.** When the texture check decides part of the grain
+  is texture, that part went into the picture floor each scene subtracts. In a heavy-grain film the floor
+  rose to the noise of a typical scene [3.32 against a median of 3.30], so most scenes came out with no grain:
+  no denoise, almost no grain put back, a very big file. Each scene now subtracts the strength ladder's own
+  floor and its grain is scaled by the texture check [the median scene there: 2.4 instead of 0]. Films where
+  the check agreed are planned exactly as before.
+- **Texture check limit follows the grain**: down to x0.5 up to a ladder grain of 1.5 [clean digital films,
+  Tears of Steel], x0.75 from 2.5. AVC Blu-rays carry part of the grain from frame to frame, so frame
+  differences see less of it [Home Alone 2: 1.48 against 3.75].
+- Grain measurements are taken again once per film [cal9].
+- A note in the log when more than half the segments measure no grain in a film that has grain.
+- The grain table with the film's shape that SVT-AV1 turns down in the reference test is kept in the plan
+  folder as grain_ref_rejected.tbl [the measure from the plain table is used, scaled the same way].
+
+## 1.2.1-rc18
+
+- **Subtitles page**: the track list card keeps its width; a long name [an external file] scrolls sideways in
+  the list instead of widening the card and pushing the APP DEFAULTS card down.
+- **Words people say** [English and the others, not Romanian] are left as read: "Spread 'em", "tell 'em" no
+  longer become "'cm"; at the start of a sentence they get a capital ["whoo!" -> "Whoo!", "ROY: whoo-hoo!" ->
+  "ROY: Whoo-hoo!"].
+- **Abbreviations** like STD, DUI, ETA, IRS, CPR stay in capitals ["an STD" no longer becomes "an Std"].
+- **Letters with dots** [R.I.P.D., U.S.A.] no longer end a sentence: "R.I.P.D. is not" keeps its small "is".
+
+## 1.2.1-rc17
+
+English test [R.I.P.D., 1389 lines]: Tesseract and the readers' votes fixed about 45 lines [live -> I've, 11m ->
+I'm, Hels -> He's, Letts -> Let's, Howls -> How's, L 00k -> Look, Carse -> Carson...]. The slips:
+
+- **AI check, every language**: an AI word with a digit among its letters that ours does not have is refused
+  ["DEADO" -> "DEAD0"]; outside Romanian [it has its own check] an AI word that is not a real word, a name or a
+  word people say is refused too ["(FLUSHING)" -> "(FUSHING)"; the dictionary passes any word in capitals, so it
+  is checked in small letters].
+- **Readers agree** keeps the capital I of "I've", "I'm", "I'll" [it took the small letter of our "live"].
+- **Speaker names** [SDH: "NICK:", "WOMAN ON PA:", "OFFICER 2:"] stay as written ["WOMAN ON PA:" no longer
+  becomes "WOMAN On Pa:", "ROY:" no longer "Roy:"], and the text after one starts a sentence ["OFFICER: Come
+  on", "MALE REPORTER: We are" keep their capital].
+- **Fewer [?] marks**: words inside a speaker's name or a [sound]/(sound), and words people say [gotta, gonna,
+  wanna, kinda, whoo, hmm...] no longer make a line unsure. Fewer lines are read again by Tesseract and the
+  heavier AI too.
+
+## 1.2.1-rc16
+
+R.I.P.D. on rc15: the Ia verbs, Încercam, te lăsam and Ioc -> loc all came out right; 38 lines marked unsure.
+The small ones left:
+
+- A two-word sign in capitals keeps its capitals ["ACUM 3-4 ZILE..." no longer becomes "Acum"].
+- Romanian: a quote opened with ' and closed with " is a double quote ["'Aurul pe care l-au adus / ... Walker""
+  -> "Aurul ... Walker"", "'Adolescentul e armean, / ... Hashanah.""].
+- Romanian: no space before the hyphen of a short pronoun ["de a -ți petrece" -> "de a-ți petrece"].
+- Romanian: a small î read as the capital at the start of a word inside a sentence becomes small again ["se
+  Îmbrăcau", "Alte Întrebări?", "privește și Învață!", "Te Îndoiești", "tale Înțelepte", "Și mie Îmi e"]; a title
+  whose next word has a capital too stays ["Odihniți-vă În Pace"].
+- Romanian: "în viata" followed by de, lui, mea, ta, asta... is "în viața" [the life of: "în viața de
+  dincolo"]; "în viață" alone [alive] stays.
+
+## 1.2.1-rc15
+
+- **Subtitles page: no more scrolling**: the left card keeps the track list, On by default and Image subtitles;
+  the OCR buttons and switches moved into the APP DEFAULTS card on the right, under the three reader switches
+  [AI OCR, Tesseract, heavier AI] and Setup and updates. Under the reader switches one line says which readers
+  are used, turned off or not downloaded.
+- **OCR log at the bottom of that card**: Test OCR and Read to SRT now show what the OCR is doing, step by step and
+  with the time: copying the subtitles out, Windows OCR [subtitle 120 of 1163, with the accents from the
+  picture, word base, learned fixes when on], the AI OCR [how many read], the subtitles in doubt, Tesseract,
+  the heavier AI [loading the model, 6 of 70 read], fixing the text, and the result. It stays after the run.
+- The subtitle track list shows about 12 tracks, then scrolls [was about 16].
+- Test OCR waits up to 15 minutes when the heavier AI is on [it loads a model of several GB first], and stopping
+  it also stops the AI server.
+
+## 1.2.1-rc14
+
+R.I.P.D. with Tesseract: "readers agree" cleaned 50 lines; this fixes its one slip.
+
+- **"Ia" stays the verb**: Windows OCR, Tesseract and the AI all mix up I and l at the start of a word, so two
+  readers agreeing on "la" proved nothing. Between "Ia" and "la" [both real words] the readers no longer
+  decide; the Ia rules do, as before ["Ia-o cu ușurelul", "Ia-ți", "Ia-l!", "Ia loc!", "Ia te uită!" stay; "/ Ia
+  muncă" still becomes "la"]. A word that is real only with the l still changes, in small letters inside a
+  sentence ["Ioc" -> "loc", not "Loc"].
+- **Word base**: "-am" never becomes "-ăm" [two tenses of the verb: "Încercam" and "te lăsam" stay].
+
+## 1.2.1-rc13
+
+Better reading of the picture itself, and two more readers for the subtitles in doubt. Everything new is
+off or does nothing until it is switched on or downloaded, and changes a word only on clear evidence, so
+English reads as before unless Tesseract or the heavier AI is there.
+
+- **Accents from the picture** [Romanian, subtitles page: **Accents from the picture**, on by default]: each
+  word's letters are matched with their own pieces of ink. A comma under t or s, a breve or circumflex over a,
+  a circumflex over i that Windows OCR left out is put in [fata -> fața when the comma is there, viata ->
+  viață, in -> în]. Accents are only put in, never taken out, and only when that makes a real word. Words
+  whose letters touch, and slanted rows, are left as read. The log says how many words got their accents.
+- **Tesseract** [Setup and updates > Tesseract, optional, about 150 MB]: the official Windows build and the
+  best models for English, Romanian, French, German, Spanish, Italian, Portuguese, Polish and Russian. It reads
+  the subtitles in doubt again [our read unsure or empty, or the AI read other words], on the CPU, a few at a
+  time.
+  - A word changes where two readers [the AI, Tesseract, the heavier AI] say the same other word, or where
+    ours is junk and one reader has a real word one or two letters off. Never a single letter, never one of
+    our accents lost, never our s-a, l-am. The steps column shows "readers agree".
+  - The AI's whole line is taken when Tesseract read exactly the same line [and no accent of ours is lost].
+- **Heavier AI** [Setup and updates > Heavier AI, optional]: Qwen3-VL [Apache 2.0], 8B on a graphics card
+  with 9 GB or more, 4B from 5 GB. After the main read it takes the graphics card and reads only the
+  subtitles in doubt, told the language; its read replaces GLM-OCR's for those lines and goes through the
+  same check, with GLM-OCR's read as one more voice. GLM-OCR comes back for the next track.
+- Both are used when downloaded, unless turned off in Setup or App settings [like the AI OCR]. The tess folder
+  is never shipped and updates leave it alone.
+
+## 1.2.1-rc12
+
+R.I.P.D. again, with rc11 and the word base on.
+
+- **Word base: only puts accents back, never changes what was right**
+  - It only adds accents: an accent the OCR read stays ["Nu-mi păsa" no longer becomes "pasă"; "o viată"
+    becomes "o viață", not "o viața"].
+  - A different ending [clipa / clipă, ca / că, siguranța / siguranță: mostly the article] only when the next
+    word itself asks for it: "clipa asta", "E clipa în care", "cu siguranța armelor", "Pentru ca Julia să" stay.
+  - Never after "ar", "aș", "a" [the verb's own form: "ar exista"].
+  - "să" always has a word after it: "înțelepciunea sa," stays.
+  - Neighbours only across spaces and hyphens: a comma or a quote in between parts them.
+  - A word real text never writes keeps its ending when another form is taken [politie -> poliție still].
+- **Signs and titles**: a line mostly in capitals keeps its capitals ["RIPD copoi DE STRIGOI", "TREBUIE SĂ SE
+  SPELE"]; a capitalised run the film writes in two subtitles or more is a title and keeps its capitals
+  ["Odihniți-vă În Pace"]. A one-off title-case read is still put right ["Să-ți Ofere"].
+- **"în" stays apart** from the word after it ["în viata" no longer becomes "înviata", a form of înviat].
+- **Calls left as read**: dii, hăis, cea, ho, bre, aoleu... ["Dii," no longer becomes "Du,"].
+- **A quote with a foreign word** is left as read ["Better man" no longer becomes "mân"].
+- **The ! read as l** now also after calls the dictionary knows with the l ["Dal", "Ba dal" -> "Da!"] and after a
+  capitalised word the film writes elsewhere ["Nickyl." -> "Nicky!"].
+
+## 1.2.1-rc11
+
+Romanian OCR, from a second film [R.I.P.D.]: the AI read helped on about 17 lines, made 8 wrong and had about 15
+right reads thrown away. This closes most of that.
+
+- **The AI may no longer break what was right**
+  - A single small letter joined by a hyphen [s-a, l-am, Ce-i, nu-l], and a lone "i" before one [Tu i l-ai dat],
+    is a real word: the AI's "să-a", "I-am", "îl l-ai" are not taken.
+  - A word the AI adds next to the one it copies, which it also kept, is the same ink read twice: refused
+    ["că să sunt"].
+  - Where all our words are junk and none is near the AI's, the AI's words take their place instead of going in
+    next to them ["v rernea" -> "vremea", "CLI tine" -> "cu tine"].
+  - Our capital I read by the AI as l inside a sentence becomes the small l ["mă lași", not "mă Lași"].
+  - Our comma at the end of a line stays when the AI drops it.
+- **The word base settles the AI's real-word changes**: when real text writes the AI's word often and ours
+  [almost] never, the AI's is taken ["Haldei" -> "Haide", "Stal" -> "Stai", "sugeii" -> "sugeți"]; otherwise
+  ours stays as before ["bunicel", "polițiștii"]. A word real text writes often also counts as a word [names].
+  Only with **Use the word base** on and a word base built.
+- **"al" is a word** [Al doilea, al meu]: the AI's "Al" is no longer refused as junk.
+- **New default fixes** [no AI needed]:
+  - an ! read as l at the end of a word, at the end of a line or before a new sentence: "Dal" -> "Da!", "Nickl
+    Prinde-l!" -> "Nick! Prinde-l!" [only when the word without the l is a word, and not when the film itself
+    writes the word with the l: "Raul"]
+  - an i read as î inside a word: "știi" from "ștîî", "Nimeni!" from "Nîmenîl."
+  - rn read for m, a lone letter in front joined back: "v rernea" -> "vremea"
+  - "în" stuck to the next word: "înviata" -> "în viața"
+  - a capital I joined by a hyphen inside a sentence is the l: "Nu I-am" -> "Nu l-am"
+  - "a doilea, a treilea..." -> "al doilea, al treilea..." ["a doua" stays]
+
+## 1.2.1-rc10
+
+- **Word base** [subtitles page, **Word base...**]: built from ordinary SRT files of any films, a language
+  each [ocr_learn\<language>, never touched by updates]. Pick SRT files or a folder [and the folders below];
+  the language comes from the file name or the text. Only the counts are kept: how often each word and each
+  two words are written.
+  - The OCR uses it [**Use the word base**] to put back accents: a word is only changed into another form of
+    itself with other accents, when the words around it clearly ask for that form in real text [de față, cu
+    tine, îi ține, în casă], or when its own form never turns up in real text and one other form clearly leads
+    [politie -> poliție]. Every language with a word base; Romanian is the one it is made for.
+  - Romanian files with too few accents [under 8% of the words; real text has about 20%] are left out, s and t
+    with a cedilla become ș and ț, a file is never counted twice, and files that look like an OCR rip are
+    flagged. The report lists what went in and what was left out.
+  - Learned OCR fixes: a word written so in real text is a real word and is never fixed; a right form written
+    in real text counts as read right.
+  - The OCR history shows the word base of each language.
+- **Subtitles page tidied**: the track buttons in one row, the two choices lined up, and an OCR section of its
+  own [Test, Read to SRT now, OCR history, Word base; the three OCR switches under them].
+- Profile setting ocr_words: on in RAZ Triangle, off in the stock profiles.
+
+## 1.2.1-rc9
+
+From the rc8 Kingsman run [65 lines better, 2 worse]:
+
+- Romanian, the AI's "real word changed" check let two good fixes go: an I read as l at the start
+  [nu-l Iasă -> lasă] and a word cut short with an apostrophe [dracul -> dracu'] are taken again.
+- Romanian: "=" at the start of a line is the dialogue dash [=Juri? -> - Juri?]; the AI's full-width ! and ?
+  are plain ones [La naiba！ -> La naiba!].
+- **OCR history**:
+  - the percentages use a point everywhere [14,0% was 14.0%];
+  - quotes written as two apostrophes [''Bond''] are no longer read as part of the word;
+  - a mistake whose right word we never read right anywhere is marked **[the reference?]**: most likely a
+    misread in the reference SRT itself [lartă, SlM, lntră]. Those are never learned [rc7].
+
+## 1.2.1-rc8
+
+Romanian, from the Kingsman comparison with a reference SRT. Romanian tracks only.
+
+- **Comma-accents the dictionary does not ask for**: the Windows dictionary also accepts words written without
+  ț and ș, so they stayed. Now:
+  - words never Romanian without the accent: poliție, puțin(i), țicnit, colț(uri), foițe, finețuri,
+    frățioare, influența, mulțumesc... and the endings -ție, -ția, -ției, -țiune, -ții [situație, atenție; not
+    martie, chestie];
+  - words real both ways, by the words around them: față de mine, în fața ta, din fața, în față, cei de față;
+    îi ține, puteți ține, ține cont, Ține.; de inteligență, la distanță, Ce coincidență!, O altă coincidență;
+    viața, and viață after o, în, de, fără.
+- **A lone l or I at the end of a line is the !** [Drace!, Calc-o!, Rufus!, noua eră!]; a king's or a part's
+  numeral stays [Carol I, Partea I]. A lone Q is the ? [Arthur?], and Bravo 1. is Bravo!.
+- **ți**: Ti—e -> Ți-e, ia-ti / să-ti -> ia-ți / să-ți; a dash between letters there is a hyphen.
+- **A space after a comma between words** [Hai,țărâne -> Hai, țărâne].
+- **The AI check**:
+  - an AI read that says a word twice where ours does not is refused [mereu să să sărut];
+  - one of our real words of 4 letters or more turned into another real word [not only accents] is refused,
+    unless our other read agrees [tradiției -> tradiție, cartelele -> cartele, orizontală -> orientală,
+    magazin -> magazine];
+  - "accents lost" counts only Romanian's own accents [ă â î ș ț], so the AI may fix letters Romanian does
+    not use [Galanąg -> Galahad, McDonalďs -> McDonald's].
+
+## 1.2.1-rc7
+
+- **Learned OCR fixes**: the right form of a fix must be a word our reads got right somewhere in the kept
+  tracks. A reference SRT that is itself an old OCR rip [lntră, lartă-mă, SlM, VlP-uri] no longer teaches its
+  own misreads.
+- Romanian: the AI may not turn our Ie... into le... [Ieși became leși again in rc6]; a lone Ie [D-Ie -> D-le]
+  is still fixed.
+
+## 1.2.1-rc6
+
+- **OCR history**: when an OCR read is compared with a reference SRT [the OCR window], the result is kept next
+  to the app [ocr_learn, a folder for each language]:
+  - every run, **kept for good**: lines wrong, word error rate with and without case, case-only lines, the lines
+    the fixes and the AI put right and broke, and which steps broke them;
+  - the **word mistakes of the last 50 tracks** of each language [every word read wrong with the right one];
+    a new read of the same film and track takes the place of the old one. Lines the reference words another
+    way [another translation] are left out.
+  - **OCR history...** [subtitles page and OCR window]: the runs, the most common mistakes with and without the
+    AI, and the learned fixes.
+- **Learned OCR fixes**: a word read wrong in 2 films or more, the same way at least 4 times in 5, and never
+  right as read [Ioc -> loc, D-Ie -> D-le] is fixed by itself in later reads of that language. A word the
+  dictionary knows needs 3 films. A fix is dropped when the word is later read right, or the fix makes a
+  right word wrong.
+- Both are switches on the subtitles page [**Keep OCR results compared with a reference**, **Use learned OCR
+  fixes**] and profile settings [ocr_learn, ocr_fixes]: on in RAZ Triangle, off in the stock profiles. Updates
+  never touch the ocr_learn folder.
+- **The window keeps working while the OCR reads** [Test OCR, Read to SRT now]: minimising and restoring it from
+  the taskbar works again.
+- Romanian: the rc5 I/l check of the AI was too strict ["Ioc", "Iui", "Iasă", "D-Ie" stayed]. Now only refused
+  when our word is a real word and the AI's is not [Ieși -> Leși still refused].
+
+## 1.2.1-rc5
+
+Romanian, finishing the rc4 fixes after the third Kingsman run. Romanian tracks only.
+
+- **"La" on a line that carries on the one before is "la" too** [the AI writes it with a capital: "De ce ai
+  renunțat / la infanteria marină?", "J.B. E / la fel de pregătit"].
+- **"Ia" after a capital or a number is "la"** ["E Ia 20 Ia sută" -> "E la 20 la sută"; it became "ia"].
+- **"lggy" -> "Iggy"** keeps the AI's capital I [it became "iggy"].
+- **The AI may not read our I as l** ["Ieși" became "Leși" and "leși"], unless its word is a word and ours is not.
+  The l-to-I exception from rc4 now only works that way round [our small l, the AI's capital I].
+
+## 1.2.1-rc4
+
+Romanian polish after the second full Kingsman run. Romanian tracks only.
+
+- **"Ia" on a line that carries on the one before is "la"** ["De ce ai renunțat / la infanteria marină?",
+  "Uitați-l pe profesorul Arnold / la Universitatea Imperial"]: inside a subtitle, and on the first line when the
+  subtitle before ends with a small letter or a comma. "Ia-i" and "Ia" after a full stop stay the verb.
+- **A capital I after a hyphen is the pronoun l** ["nu-I rogi" -> "nu-l rogi", "Ia-I!" -> "Ia-l!"].
+- **"EI" is "El"** [a capital and l read as I]; a small i is seldom read as I.
+- **"E lipsă" stays two words** in the film names step too.
+- **No swap toward a word the film uses often** ["fiind" no longer becomes "fund"]: Romanian words change their
+  endings, so many real ones turn up only once.
+- **The AI check lets through**: single letters joined by a hyphen ["nu-l", "s-o"], a word with l and I swapped
+  ["lggy" -> "Iggy"], and our pieces joined where one piece is not a word ["NĂU C EALĂ" -> "NĂUCEALĂ"].
+  Two real words still stay apart ["un furtun", "tipul ăsta"].
+
+## 1.2.1-rc3
+
+Romanian, from the first full film [Kingsman]. All of it runs only on Romanian tracks.
+
+- **Lost accents fixed before anything else**: a word the dictionary does not know is tried with t as ț, s as
+  ș, a as ă or â and i as î first ["Ati" -> "Ați", "multi" -> "mulți", "poti" -> "poți", "tin" -> "țin"]. Before, the
+  last i or n was taken for an exclamation mark ["At!", "mult!", "ti!"], and the next word got a capital.
+  Only l, I, 1 and | can be a misread ! now.
+- **Split words joined only where Romanian allows it**: e, o, a and i are words ["E lipsă", "el e", "o cale"],
+  and a short word next to a hyphen belongs to it ["și-o pune", "nu-i nimic", "O s-o", "să-l ucid"].
+- **Words after a hyphen are left as read** [whisky-ul, RMN-ul, Big Mac-ul no longer become -ui], and the rare
+  letter swaps are not used [biometric, and stay].
+- **Abbreviations in capitals stay** ["IP", "RMN"]; only Romanian's small words lose their capitals ["NU" -> "Nu"].
+- **A name of the film is only matched to words of four letters or more** ["Savile Row" no longer became
+  "Savile Rox"].
+- **"Ia" where a sentence starts stays** ["Ia loc.", "Ia banii ăștia", "Da. Ia să vedem!"]; the AI read it as "La".
+- **The AI check is stricter**: a word the AI adds must be a real word in Romanian letters ["Violença",
+  "Intrə", "Aṭi", "Adicaă", "espectaculos" are refused], and where our read is empty the AI is not used [it
+  made up "Da." on empty pictures].
+
+## 1.2.1-rc2
+
+- **Romanian title-case fix only for real title-case misreads**: rc1 also lowercased a call sign made of
+  ordinary words ["Aici Zero Unu Alfa."]. Now one of the capitalised words has to be a small word that is
+  never part of a name [să, de, la, nu, mai, dar...], as in "Ce Să Înțeleg?".
+
+## 1.2.1-rc1
+
+- **Romanian subtitles read better** [these rules run only on Romanian tracks; English is unchanged]:
+  - the AI's changes are taken word by word, not the whole line: a word where it only dropped the
+    accents keeps ours [onorată], a word the dictionary does not know is left out [saă, the stray ă],
+    and its real fixes still come in [soțului, înțelegeți]
+  - "la" read as "Ia" after any word becomes "la" again, and a word starting with l read as I inside a
+    sentence is fixed when only the l makes a word
+  - Romanian abbreviations [dvs., dl., dna., nr., str., prof. ...] no longer end a sentence, so the next word
+    keeps its small letter
+  - ș counts as a letter OCR reads in the wrong case, like s: a subtitle that carries on after a comma
+    ["cinci," / "Șase,"] gets its small letter back
+  - a line read in title case ["Ce Să Înțeleg?"] goes back to normal case
+  - Romanian's own short words [nu, da, ce, la, de, pe, să, că, în, și...] count as real words; with only the
+    English list they looked like misreads to the AI check, and "Da! De ce?" could have had "De" turned
+    into "Da"
+
+- **The update question shows the release notes as plain text**: GitHub's Markdown [### headings, **bold**,
+  links, tables] showed as raw symbols. It also says the AI OCR stays.
+- **No window grows past the screen.** With a big UI size [a maximized main window], the update question
+  grew taller than the screen and its Update and Cancel buttons were out of reach. Every window is now
+  capped at the screen; the text of a question scrolls inside it, with the buttons always visible.
+- **Questions and Setup and updates can be resized** by dragging their edges, like Task Manager; Setup and
+  updates can be maximized too.
+
 ## 1.2.0
 
 The biggest update so far. The release candidates below [rc1 to rc13] have every detail; in short:

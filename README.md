@@ -110,8 +110,9 @@ before it went out.
 2. Open **RazAV1.cmd**. On the first start, choose **Tuned [RAZ Triangle]** or **Plain AV1**.
 3. Press **Setup and updates > Set up everything**. This downloads ffmpeg and VapourSynth, installs
    the Visual Studio Build Tools with winget if they are missing (a few GB, once) and compiles
-   SVT-AV1. Plan about 15 minutes the first time. The AI OCR [1.4 GB] is a separate, optional download
-   in the same window.
+   SVT-AV1. Plan about 15 minutes the first time. The subtitle readers are separate, optional downloads
+   in the same window: AI OCR [GLM-OCR, 1.4 GB], Tesseract [about 200 MB with its models] and the heavier
+   AI [Qwen3-VL: 5.8 GB for 8B, about 3 GB for 4B, chosen by graphics memory].
 4. Drag a film into the queue and press **Start encoding**.
 5. The app scans the film, measures its grain and starts encoding in chunks spread over the whole
    film. A few minutes in it shows a **preview reel**, the predicted size, time and VMAF score while
@@ -199,8 +200,20 @@ no grain table is chosen), which is how the stock profiles can use it.
 - **AI OCR, optional**: GLM-OCR [Z.ai] runs on the GPU through llama.cpp and checks Windows OCR's read.
   It may only change what the ink supports, so it fixes misreads without inventing words. On a full SDH
   film it brought the wrong lines from 81 to 39 out of 1,603.
-- **Test OCR on this track** shows both reads side by side with what changed each line, and **Read to
+- **Tesseract and a heavier AI, optional**: the subtitles in doubt are read again by Tesseract [a third
+  reader, with the best models] and by Qwen3-VL [8B or 4B, through llama.cpp]. Where the readers agree
+  the word is fixed; the AI check still refuses what the ink, the dictionary or the other readers do not
+  support. Speaker names, [sounds] and the words people say [gotta, whoo] are known, so the [?] marks
+  point at lines that really are in doubt.
+- **Romanian**: accents checked from the letter shapes in the picture, ș/ț, î/â and the common
+  hyphenated forms [ți-a, s-o, n-am], kept apart from the English rules. On Kingsman about 15 small slips
+  were left in 1,728 Romanian lines and about 12 in 1,703 English ones.
+- **OCR history and word base**: tracks you keep with a reference SRT teach fixes for the next films, and
+  **Word base...** counts the words of ordinary SRT files to put back missing accents. Both live in
+  `ocr_learn`, a folder for each language, and updates never touch it.
+- **Test OCR on this track** shows the reads side by side with what changed each line, and **Read to
   SRT now** saves the text before the encode. Either can be compared with a reference SRT you trust.
+  The **OCR log** under the buttons shows each step as it runs [Windows OCR, AI, Tesseract, heavier AI].
 - **Subtitle files**: a `Film.<language>.srt` next to the film is listed by itself, and **Add file...**
   brings one from any folder [language, SDH and forced are guessed and you confirm them]. Old
   encodings [Windows-1250, ISO-8859-2, broken UTF-8, Romanian s and t with a cedilla] are converted by
@@ -241,7 +254,8 @@ no grain table is chosen), which is how the stock profiles can use it.
 ## Updates
 
 **About** checks this repository for a new release once a day. **Update now** installs it in one
-click: your encoders, settings, grain tables, AI OCR, queue and own profiles stay, and the old version
+click: your encoders, settings, grain tables, AI OCR, Tesseract, OCR history, queue and own profiles
+stay, and the old version
 is backed up in `_update_backup`.
 
 ## Translating

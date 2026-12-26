@@ -1,6 +1,6 @@
 @echo off
 setlocal enabledelayedexpansion
-REM RazAV1 setup helper, started by the window: setup.cmd ffmpeg ^| vs ^| svt ^| ai
+REM RazAV1 setup helper, started by the window: setup.cmd ffmpeg ^| vs ^| svt ^| ai ^| tess ^| heavy
 REM Downloads with curl.exe and unpacks with tar.exe, both built into Windows. PowerShell is not used here.
 REM The window passes the download links in AV1_* variables. Results go to logs\setup_result.txt and logs\setup.log.
 
@@ -38,6 +38,8 @@ if /i "%~1"=="ffmpeg" goto :do_ffmpeg
 if /i "%~1"=="vs" goto :do_vs
 if /i "%~1"=="svt" goto :do_svt
 if /i "%~1"=="ai" goto :do_ai
+if /i "%~1"=="tess" goto :do_tess
+if /i "%~1"=="heavy" goto :do_heavy
 set "FAILMSG=Unknown setup step: %~1"
 goto :fail
 
@@ -107,6 +109,118 @@ if not exist "%AID%\llama\llama-server.exe" (
     goto :fail
 )
 set "OKMSG=AI OCR installed in ai: GLM-OCR Q8 and llama.cpp %AV1_AI_TAG% [Vulkan]."
+goto :ok
+
+
+REM ==================================================================
+REM rc13: Tesseract OCR [optional third reader, Apache 2.0]: the official Windows build into tess and the
+REM best models [tessdata_best] into tess\best. 7-Zip unpacks the installer when it is there; otherwise the
+REM installer runs silently into tess [Windows may ask for permission once].
+REM ==================================================================
+:do_tess
+if not defined AV1_TS_URL (
+    set "FAILMSG=No Tesseract download link was given."
+    goto :fail
+)
+set "TSD=%HERE%tess"
+call :get "%AV1_TS_URL%" "%WORK%\tess-setup.exe" "Tesseract %AV1_TS_TAG%"
+if errorlevel 1 (
+    set "FAILMSG=The Tesseract download failed."
+    goto :fail
+)
+set "SZ=%ProgramFiles%\7-Zip\7z.exe"
+if not exist "%SZ%" goto :tess_inst
+"%SZ%" x -y -o"%WORK%\ts" "%WORK%\tess-setup.exe" >nul 2>&1
+if not exist "%WORK%\ts\tesseract.exe" goto :tess_inst
+if not exist "%TSD%" md "%TSD%"
+xcopy /e /i /q /y "%WORK%\ts\*" "%TSD%\" >nul
+goto :tess_check
+:tess_inst
+call :log "Running the Tesseract installer into tess. Windows may ask for permission."
+start "" /wait "%WORK%\tess-setup.exe" /S /D=%TSD%
+:tess_check
+if not exist "%TSD%\tesseract.exe" (
+    set "FAILMSG=Tesseract did not install into tess. Was the permission question answered?"
+    goto :fail
+)
+if not exist "%TSD%\best" md "%TSD%\best"
+set "TSMISS="
+for %%L in (%AV1_TS_LANGS%) do call :tess_lang %%L
+if defined TSMISS call :log "Warning: these Tesseract models did not download: %TSMISS%"
+set "OKMSG=Tesseract %AV1_TS_TAG% installed in tess, with the best models for %AV1_TS_LANGS%."
+goto :ok
+
+:tess_lang
+if exist "%TSD%\best\%~1.traineddata" exit /b 0
+call :get "https://github.com/tesseract-ocr/tessdata_best/raw/main/%~1.traineddata" "%WORK%\%~1.traineddata" "Tesseract model %~1"
+if errorlevel 1 (
+    set "TSMISS=%TSMISS% %~1"
+    exit /b 0
+)
+move /y "%WORK%\%~1.traineddata" "%TSD%\best\%~1.traineddata" >nul
+exit /b 0
+
+
+REM ==================================================================
+REM rc13: the heavier AI [optional]: Qwen3-VL [Qwen on Hugging Face, Apache 2.0] into ai\models, and
+REM llama.cpp into ai\llama when it is not there yet. A model counts as there once its .ok file is written.
+REM ==================================================================
+:do_heavy
+if not defined AV1_HV_FILE (
+    set "FAILMSG=No model name was given."
+    goto :fail
+)
+set "AID=%HERE%ai"
+if not exist "%AID%\models" md "%AID%\models"
+set "HF=https://huggingface.co/Qwen/%AV1_HV_REPO%/resolve/main"
+if exist "%AID%\models\%AV1_HV_FILE%.ok" (
+    call :log "%AV1_HV_NAME%: already there."
+    goto :hv_proj
+)
+call :get "%HF%/%AV1_HV_FILE%" "%WORK%\%AV1_HV_FILE%" "%AV1_HV_NAME%"
+if errorlevel 1 (
+    set "FAILMSG=The heavier AI model download failed."
+    goto :fail
+)
+move /y "%WORK%\%AV1_HV_FILE%" "%AID%\models\%AV1_HV_FILE%" >nul
+>"%AID%\models\%AV1_HV_FILE%.ok" echo ok
+:hv_proj
+if exist "%AID%\models\%AV1_HV_PROJ%.ok" (
+    call :log "Its picture part: already there."
+    goto :hv_llama
+)
+call :get "%HF%/%AV1_HV_PROJ%" "%WORK%\%AV1_HV_PROJ%" "its picture part"
+if errorlevel 1 (
+    set "FAILMSG=The heavier AI picture part download failed."
+    goto :fail
+)
+move /y "%WORK%\%AV1_HV_PROJ%" "%AID%\models\%AV1_HV_PROJ%" >nul
+>"%AID%\models\%AV1_HV_PROJ%.ok" echo ok
+:hv_llama
+if exist "%AID%\llama\llama-server.exe" goto :hv_done
+if not defined AV1_AI_URL (
+    set "FAILMSG=llama.cpp is not there and no download link was given."
+    goto :fail
+)
+call :get "%AV1_AI_URL%" "%WORK%\llama.zip" "llama.cpp %AV1_AI_TAG% [Vulkan]"
+if errorlevel 1 (
+    set "FAILMSG=The llama.cpp download failed."
+    goto :fail
+)
+call :unpack "%WORK%\llama.zip" "%WORK%\llama"
+if errorlevel 1 (
+    set "FAILMSG=Unpacking llama.cpp failed."
+    goto :fail
+)
+set "NLS="
+for /r "%WORK%\llama" %%f in (llama-server.exe) do if exist "%%f" set "NLS=%%~dpf"
+if not defined NLS (
+    set "FAILMSG=The llama.cpp download has no llama-server.exe."
+    goto :fail
+)
+xcopy /e /i /q /y "%NLS%." "%AID%\llama\" >nul
+:hv_done
+set "OKMSG=Heavier AI installed in ai: %AV1_HV_NAME%."
 goto :ok
 
 

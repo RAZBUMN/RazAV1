@@ -63,6 +63,14 @@ grain_shape=auto
 grain_color=auto
 # rc10: image subtitles [Blu-ray PGS]: replace [text only], both [text and the images] or off
 sub_ocr=replace
+# 1.2.1-rc6: OCR reads compared with a reference SRT are kept in the OCR history [ocr_learn next to the app],
+# and the OCR uses the fixes learned from them [1 = on, 0 = off]
+ocr_learn=1
+ocr_fixes=1
+# 1.2.1-rc10: the OCR uses the word base built from SRT files [Word base... on the subtitles page]
+ocr_words=1
+# 1.2.1-rc13: the accents read from the picture [Romanian]
+ocr_ink=1
 # v1: keyframes on scene cuts [1 = on, experimental]
 scene_kf=0
 # v1: audio [blank = Settings > Defaults]: audio_format opus or copy, audio_channels auto, keep or stereo,

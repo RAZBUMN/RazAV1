@@ -19,6 +19,8 @@ official source code. Each one stays under its own licence, and the credit for i
 | **BestSource**, **FFMS2** | other source readers, used only if already installed in VapourSynth (not downloaded) | Fredrik Mellbin, the FFMS team — github.com/vapoursynth/bestsource, github.com/FFMS/ffms2 | MIT |
 | **llama.cpp** (llama-server, Vulkan build) | runs the optional AI OCR on the GPU | Georgi Gerganov and the ggml authors — github.com/ggml-org/llama.cpp | MIT |
 | **GLM-OCR** (Q8_0 GGUF and its vision projector) | the optional AI OCR model [1.4 GB, downloaded only when you choose it] | Z.ai (Zhipu AI) — github.com/zai-org/GLM-OCR; GGUF conversion by ggml-org — huggingface.co/ggml-org/GLM-OCR-GGUF | MIT (model weights) |
+| **Qwen3-VL** (4B or 8B Instruct, Q4_K_M GGUF and its vision projector) | the optional heavier AI for subtitles in doubt [3 to 6 GB, downloaded only when you choose it] | Qwen team, Alibaba Cloud — huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF | Apache 2.0 |
+| **Tesseract OCR** (official Windows build) and its **tessdata_best** models | the optional third reader for subtitles in doubt [downloaded only when you choose it] | the Tesseract OCR authors — github.com/tesseract-ocr/tesseract, github.com/tesseract-ocr/tessdata_best | Apache 2.0 |
 | **Windows OCR**, **Windows spell checker** | reading picture subtitles and checking the words | Microsoft, part of Windows 10 and 11 (not downloaded) | Windows licence terms |
 | **Visual Studio Build Tools, CMake, NASM** | compiling the encoders (installed with winget, only if missing) | Microsoft; Kitware; the NASM team | Microsoft licence terms (accepted during install); BSD 3-Clause; BSD 2-Clause |
 | **curl, tar** | downloading and unpacking | built into Windows 10 1803 and newer | curl licence; BSD |
@@ -33,8 +35,8 @@ This project is MIT licensed, and the downloaded programs are not part of it. If
 redistributing those programs yourself. Then their licences apply to you. In particular, the GPL ones
 (FFmpeg GPL builds, KNLMeansCL) require that you include their licence texts and say where their
 source code can be obtained. The SVT-AV1 family requires that the AOM Patent License travels with
-the binaries. The `ai` folder (llama.cpp and the GLM-OCR model) is MIT licensed: if you share it,
-keep their licence and copyright notices with it. The simplest way to stay clear of all of that is to share the project itself, and let
+the binaries. The `ai` folder (llama.cpp and the GLM-OCR model, MIT; the Qwen3-VL model, Apache 2.0) and the `tess`
+folder (Tesseract, Apache 2.0): if you share them, keep their licence and copyright notices with them. The simplest way to stay clear of all of that is to share the project itself, and let
 **Set up everything** fetch the programs on the other PC.
 
 ## Not affiliated

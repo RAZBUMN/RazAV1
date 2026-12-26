@@ -137,7 +137,8 @@ function Read-NoiseModel([string]$path) {
         if ($xs.Count -lt 3) { return $null }
         $c = To-Num $kv['c400']
         if ($c -le 0) { $c = 2.0 }
-        $mo = New-Object PSObject -Property @{ K = $k; X = $xs.ToArray(); R = $rs.ToArray(); C400 = $c; Floor = (To-Num $kv['floor']); XK = $k; KB = 0.0; KGRef = 1.0; KGMin = 0.0; KGMax = 1e9 }
+        $mo = New-Object PSObject -Property @{ K = $k; X = $xs.ToArray(); R = $rs.ToArray(); C400 = $c; Floor = (To-Num $kv['floor']); XK = $k; KB = 0.0; KGRef = 1.0; KGMin = 0.0; KGMax = 1e9; Floor0 = (To-Num $kv['floor0']); Q = (To-Num $kv['texture']); Clean = ([string]$kv['clean'] -eq '1') }
+        if ($mo.Q -le 0) { $mo.Q = 1.0 }
         $mo.XK = Get-XForShare $mo $RemoveShare
         # rc7: the strength trend over the chunks [b, film grain, grain range]
         $kf = @(([string]$kv['kfit']).Split(',') | Where-Object { $_.Trim() -ne '' })
@@ -187,8 +188,14 @@ function Get-XForShare($m, [double]$share) {
 # The scene's grain without the picture floor, and its strength trend factor [rc7: when the film's chunks
 # showed that grainier scenes need more (or less) strength per unit of grain, this scene's strength follows
 # that trend, and its curve is the film's stretched by the same factor]
+# 1.2.1-rc19: what the texture check took off the grain no longer goes into the floor each scene subtracts:
+# the scene subtracts the floor of the strength ladder, and its grain is scaled by the texture check. A floor
+# raised by the check sat at the noise of a typical scene in a heavy-grain film [Home Alone 2: floor 3.32,
+# median scene 3.30], so most scenes came out with no grain: no denoise, ISO 25 and a very big file. Grain
+# models from before rc19 [no floor0] keep the old way.
 function Get-MeasuredSigma($m, [double]$measured) {
-    $sigma = [math]::Sqrt([math]::Max(0.0, $measured * $measured - $m.Floor * $m.Floor))
+    if ([double]$m.Floor0 -gt 0) { $sigma = [math]::Sqrt([math]::Max(0.0, $measured * $measured - $m.Floor0 * $m.Floor0)) * [double]$m.Q }
+    else { $sigma = [math]::Sqrt([math]::Max(0.0, $measured * $measured - $m.Floor * $m.Floor)) }
     $adj = 1.0
     if ($sigma -gt 0.05 -and $m.KB -ne 0 -and $m.KGRef -gt 0) {
         $sc = [math]::Min($m.KGMax, [math]::Max($m.KGMin, $sigma))
@@ -1950,6 +1957,9 @@ function Invoke-Analyze {
             if ($oc[$i] -gt $tameFrom) { $oc[$i] = $tameFrom + ($oc[$i] - $tameFrom) * $SpikeTame; $tamed++ }
         }
         Write-Host ("  Measured plan: the grain of every scene sets its denoise strength [{0}% of the grain energy removed, at most level {1}]; the grain put back is what was removed. Typical scene: ISO {2}." -f [math]::Round(100 * $RemoveShare), $TopLevel, [math]::Round($isoBase))
+        # 1.2.1-rc19: most scenes with no grain in a film that has grain is a measuring problem, said out loud
+        $noGrain = @($isoRaw | Where-Object { $_ -le 25.0 }).Count
+        if (-not [bool]$mdl.Clean -and $segs.Count -gt 0 -and $noGrain -gt 0.5 * $segs.Count) { Write-Host ("  [NOTE] {0}% of the segments measured no grain over the picture floor, though the film has grain: they get no denoise and no grain put back, so the file comes out bigger. Check the plan, or send the log." -f [math]::Round(100.0 * $noGrain / $segs.Count)) }
         if ($hs -gt 0) { Write-Host ("  {0} grainy segments reached the strongest level allowed; they keep a little more of their own grain." -f $hs) }
         if ($tamed -gt 0) { Write-Host ("  {0} segments are over {1} octaves grainier than the typical scene; they get less grain put back [spike taming]." -f $tamed, $tameFrom.ToString('0.#', $inv)) }
         Write-SceneShares $segs $shareOf $leftOf
@@ -2477,6 +2487,66 @@ function Get-AiOcrPaths {
 function Test-AiOcrReady {
     $p = Get-AiOcrPaths
     return ((Test-Path -LiteralPath $p.Server) -and (Test-Path -LiteralPath $p.Model) -and (Test-Path -LiteralPath $p.Proj))
+}
+
+# ---- rc13: the heavier AI [Qwen3-VL, Setup > Heavier AI; never shipped]: read again only the subtitles
+#      that are in doubt, after the main read ----
+function Get-AiHeavyPaths {
+    $d = Join-Path $AppRoot 'ai'
+    $res = @{ Dir = $d; Server = (Join-Path $d 'llama\llama-server.exe'); Model = ''; Proj = ''; Name = '' }
+    foreach ($sz in @('8B', '4B')) {
+        $m = Join-Path $d ('models\Qwen3VL-' + $sz + '-Instruct-Q4_K_M.gguf'); $pj = Join-Path $d ('models\mmproj-Qwen3VL-' + $sz + '-Instruct-Q8_0.gguf')
+        if ((Test-Path -LiteralPath ($m + '.ok')) -and (Test-Path -LiteralPath ($pj + '.ok')) -and (Test-Path -LiteralPath $m) -and (Test-Path -LiteralPath $pj)) { $res.Model = $m; $res.Proj = $pj; $res.Name = 'Qwen3-VL ' + $sz; break }
+    }
+    return $res
+}
+
+function Test-AiHeavyReady {
+    $p = Get-AiHeavyPaths
+    return ($p.Model -ne '' -and (Test-Path -LiteralPath $p.Server))
+}
+
+# rc13: the graphics card's own memory in GB [the biggest card], 0 when it cannot be read
+function Get-GpuMemGB {
+    $vram = 0.0
+    try {
+        foreach ($k in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue)) {
+            try {
+                $v = (Get-ItemProperty -LiteralPath $k.PSPath -Name 'HardwareInformation.qwMemorySize' -ErrorAction Stop).'HardwareInformation.qwMemorySize'
+                if ($v -is [byte[]]) { $v = [BitConverter]::ToUInt64($v, 0) }
+                if ([double]$v -gt $vram) { $vram = [double]$v }
+            }
+            catch { }
+        }
+    }
+    catch { }
+    if ($vram -le 0) {
+        try { foreach ($g in @(Get-CimInstance Win32_VideoController -ErrorAction Stop)) { if ([double]$g.AdapterRAM -gt $vram) { $vram = [double]$g.AdapterRAM } } } catch { }
+    }
+    return [math]::Round($vram / 1GB, 1)
+}
+
+# ---- rc13: Tesseract OCR [Setup > Tesseract; never shipped]: a third reader for the subtitles in doubt ----
+function Get-TessPaths {
+    $d = Join-Path $AppRoot 'tess'
+    return @{ Dir = $d; Exe = (Join-Path $d 'tesseract.exe'); Best = (Join-Path $d 'best'); Own = (Join-Path $d 'tessdata') }
+}
+
+function Test-TessReady { return (Test-Path -LiteralPath (Get-TessPaths).Exe) }
+
+# Tesseract's name for a track language [ISO 639-2 or 2 letters], '' when there is none
+function Get-TessLang([string]$lang) {
+    $k = $lang.Trim().ToLowerInvariant()
+    $map = @{ eng = 'eng'; en = 'eng'; rum = 'ron'; ron = 'ron'; ro = 'ron'; fre = 'fra'; fra = 'fra'; fr = 'fra'; ger = 'deu'; deu = 'deu'; de = 'deu'; spa = 'spa'; es = 'spa'; ita = 'ita'; it = 'ita'; pol = 'pol'; pl = 'pol'; por = 'por'; pt = 'por'; rus = 'rus'; ru = 'rus'; dut = 'nld'; nld = 'nld'; nl = 'nld'; hun = 'hun'; hu = 'hun'; cze = 'ces'; ces = 'ces'; cs = 'ces'; swe = 'swe'; sv = 'swe'; dan = 'dan'; da = 'dan'; fin = 'fin'; fi = 'fin'; tur = 'tur'; tr = 'tur'; gre = 'ell'; ell = 'ell'; el = 'ell'; bul = 'bul'; bg = 'bul'; hrv = 'hrv'; hr = 'hrv'; srp = 'srp'; sr = 'srp'; slo = 'slk'; slk = 'slk'; sk = 'slk'; slv = 'slv'; sl = 'slv'; ukr = 'ukr'; uk = 'ukr' }
+    if ($map.ContainsKey($k)) { return [string]$map[$k] }
+    return ''
+}
+
+# the folder with Tesseract's model for a language [the best models first], '' when there is none
+function Get-TessDataDir([string]$tl) {
+    $p = Get-TessPaths
+    foreach ($d in @($p.Best, $p.Own)) { if ($tl -ne '' -and (Test-Path -LiteralPath (Join-Path $d ($tl + '.traineddata')))) { return $d } }
+    return ''
 }
 
 # ---- rc11: subtitle files next to the film ----
@@ -3281,6 +3351,246 @@ $Choices['denoiser'] = @{ Values = @('knlm', 'none'); Default = 'knlm' }
 $Choices['grain_color'] = @{ Values = @('auto', 'off'); Default = 'auto' }
 # rc10: image subtitles [PGS]: read to text [SRT] instead of them, next to them, or kept as they are
 $Choices['sub_ocr'] = @{ Values = @('replace', 'both', 'off'); Default = 'replace' }
+# 1.2.1-rc6: OCR reads compared with a reference SRT are kept [the OCR history], and the fixes learned from
+# them are used [1 = on]
+$Choices['ocr_learn'] = @{ Values = @('0', '1'); Default = '0' }
+$Choices['ocr_fixes'] = @{ Values = @('0', '1'); Default = '0' }
+# rc10: the OCR uses the word base built from SRT files [1 = on]
+$Choices['ocr_words'] = @{ Values = @('0', '1'); Default = '0' }
+# rc13: the accents read from the picture [Romanian: a comma under t and s, a breve or circumflex over a, i]
+$Choices['ocr_ink'] = @{ Values = @('1', '0'); Default = '1' }
+# rc6: the OCR history lives next to the app, a folder for each language [ocr_learn\rum, ocr_learn\eng]; the
+# language codes that mean the same language share one
+function Get-OcrDbLang([string]$lang) {
+    $l = ([string]$lang).Trim().ToLowerInvariant()
+    $same = @{ ron = 'rum'; ro = 'rum'; en = 'eng'; fra = 'fre'; fr = 'fre'; deu = 'ger'; de = 'ger'; nld = 'dut'; ces = 'cze'; slk = 'slo'; zho = 'chi'; sqi = 'alb'; ell = 'gre'; isl = 'ice'; mkd = 'mac'; fas = 'per'; it = 'ita'; es = 'spa'; pl = 'pol'; hu = 'hun'; pt = 'por' }
+    if ($same.ContainsKey($l)) { $l = $same[$l] }
+    if ($l -notmatch '^[a-z]{2,8}$') { $l = 'und' }
+    return $l
+}
+function Get-OcrDbDir([string]$lang) { return (Join-Path (Join-Path $AppRoot 'ocr_learn') (Get-OcrDbLang $lang)) }
+
+# ---- 1.2.1-rc10: the word base of a language, built from ordinary SRT files [ocr_learn\<language>] ----
+#   words.tsv   every word and how often it was written [small letters, accents as written]
+#   pairs.tsv   every two words that stood next to each other and how often
+#   sources.tsv the files it was built from [one line each, so a file is not counted twice]
+# The OCR uses it to put back accents [the form real text writes in that place: "de fa\u021B\u0103", "cu tine",
+# "\u00EEi \u021Bine", "\u00EEn cas\u0103"]: a word is only changed into another form of itself that differs in its accents,
+# when the words around it clearly ask for that form, or when its own form never turns up in real text and one
+# other form clearly leads.
+$WordBaseSource = @'
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+
+public static class RazWordBase
+{
+    static Dictionary<string, int> uni = new Dictionary<string, int>(StringComparer.Ordinal);
+    static Dictionary<string, int> bi = new Dictionary<string, int>(StringComparer.Ordinal);
+    static Dictionary<string, List<string>> byKey = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+    static readonly Regex Tok = new Regex(@"\p{L}+");
+    static readonly Regex Tag = new Regex(@"<[^>]*>|\{[^}]*\}");
+    static readonly Regex Stop = new Regex(@"[\.!\?\u2026;:]");
+    static readonly UTF8Encoding Enc = new UTF8Encoding(false);
+    public static string Dir = "";
+    public static long Total = 0;
+    public static int Words { get { return uni.Count; } }
+    public static int Pairs { get { return bi.Count; } }
+
+    // a word without its accents and case: the key its other forms share
+    public static string Key(string w)
+    {
+        string d = w.ToLowerInvariant().Normalize(NormalizationForm.FormD);
+        var sb = new StringBuilder(d.Length);
+        foreach (char c in d) if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark) sb.Append(c);
+        return sb.ToString();
+    }
+
+    public static int Load(string dir)
+    {
+        uni.Clear(); bi.Clear(); byKey.Clear(); Dir = dir; Total = 0;
+        string fw = Path.Combine(dir, "words.tsv"), fp = Path.Combine(dir, "pairs.tsv");
+        if (File.Exists(fw)) foreach (string ln in File.ReadLines(fw, Enc)) { int t = ln.IndexOf('\t'); int n; if (t > 0 && int.TryParse(ln.Substring(t + 1), out n)) { uni[ln.Substring(0, t)] = n; Total += n; } }
+        if (File.Exists(fp)) foreach (string ln in File.ReadLines(fp, Enc)) { int t = ln.LastIndexOf('\t'); int n; if (t > 0 && int.TryParse(ln.Substring(t + 1), out n)) bi[ln.Substring(0, t)] = n; }
+        foreach (var kv in uni)
+        {
+            if (kv.Value < 2) continue;
+            string k = Key(kv.Key);
+            List<string> l;
+            if (!byKey.TryGetValue(k, out l)) { l = new List<string>(); byKey[k] = l; }
+            l.Add(kv.Key);
+        }
+        return uni.Count;
+    }
+
+    public static int Uni(string w) { int n; return (w != null && uni.TryGetValue(w.ToLowerInvariant(), out n)) ? n : 0; }
+    public static int Bi(string a, string b) { int n; return (a != null && b != null && bi.TryGetValue(a.ToLowerInvariant() + " " + b.ToLowerInvariant(), out n)) ? n : 0; }
+
+    // the lines of an SRT with the numbers, times and tags taken out; one block for each subtitle
+    static List<string> Blocks(string text)
+    {
+        var res = new List<string>();
+        var cur = new StringBuilder();
+        foreach (string raw in text.Replace("\r", "").Split('\n'))
+        {
+            string ln = raw.Trim();
+            if (ln.Length == 0) { if (cur.Length > 0) { res.Add(cur.ToString()); cur.Length = 0; } continue; }
+            if (ln.Contains("-->")) continue;
+            bool num = true; foreach (char c in ln) if (!char.IsDigit(c)) { num = false; break; }
+            if (num) continue;
+            cur.Append(Tag.Replace(ln, " ")).Append('\n');
+        }
+        if (cur.Length > 0) res.Add(cur.ToString());
+        return res;
+    }
+
+    // how the text looks: words, words with the given letters [the language's accents], words that look like
+    // an OCR misread [a word starting with l and a consonant: "lntr\u0103"; a small l between capitals: "SlM"]
+    public static long[] Measure(string text, string accents)
+    {
+        long n = 0, acc = 0, ocr = 0;
+        foreach (string b in Blocks(text))
+            foreach (Match m in Tok.Matches(b))
+            {
+                string w = m.Value; n++;
+                if (accents.Length > 0 && w.IndexOfAny(accents.ToCharArray()) >= 0) acc++;
+                if (Regex.IsMatch(w, "^l[bcdfghjkmnpqrstvwxz]") || Regex.IsMatch(w, "\\p{Lu}l\\p{Lu}")) ocr++;
+            }
+        return new long[] { n, acc, ocr };
+    }
+
+    // adds a text to the loaded base [Load first]; Save writes it
+    public static long AddText(string text)
+    {
+        long n = 0;
+        foreach (string b in Blocks(text))
+        {
+            var ms = Tok.Matches(b);
+            string prev = null; int prevEnd = 0;
+            foreach (Match m in ms)
+            {
+                string w = m.Value.ToLowerInvariant();
+                int c; uni.TryGetValue(w, out c); uni[w] = c + 1; n++; Total++;
+                if (prev != null && !Stop.IsMatch(b.Substring(prevEnd, m.Index - prevEnd)))
+                {
+                    string k = prev + " " + w; int d; bi.TryGetValue(k, out d); bi[k] = d + 1;
+                }
+                prev = w; prevEnd = m.Index + m.Length;
+            }
+        }
+        return n;
+    }
+
+    public static void Save()
+    {
+        Directory.CreateDirectory(Dir);
+        using (var sw = new StreamWriter(Path.Combine(Dir, "words.tsv"), false, Enc)) foreach (var kv in uni) { sw.Write(kv.Key); sw.Write('\t'); sw.Write(kv.Value.ToString(CultureInfo.InvariantCulture)); sw.Write('\n'); }
+        using (var sw = new StreamWriter(Path.Combine(Dir, "pairs.tsv"), false, Enc)) foreach (var kv in bi) { sw.Write(kv.Key); sw.Write('\t'); sw.Write(kv.Value.ToString(CultureInfo.InvariantCulture)); sw.Write('\n'); }
+    }
+
+    static string CaseLike(string w, string f)
+    {
+        if (w.Length > 1 && w.ToUpperInvariant() == w && w.ToLowerInvariant() != w) return f.ToUpperInvariant();
+        if (char.IsUpper(w[0])) return char.ToUpperInvariant(f[0]) + f.Substring(1);
+        return f;
+    }
+
+    // rc12: f only adds accents to w [the OCR loses accents, it does not make them up: "p\u0103sa" stays, it
+    // never becomes "pas\u0103"; "viat\u0103" may become "via\u021B\u0103", not "via\u021Ba"]
+    static bool OnlyAdds(string w, string f)
+    {
+        if (w.Length != f.Length) return false;
+        for (int i = 0; i < w.Length; i++) if (w[i] != f[i] && Key(w[i].ToString()) != w[i].ToString()) return false;
+        return true;
+    }
+    // rc12: only the last letter differs ["clipa" / "clip\u0103", "ca" / "c\u0103"]: in Romanian that is mostly the
+    // article [the moment / a moment], which the word after it decides
+    static bool LastOnly(string a, string b)
+    {
+        return a.Length == b.Length && a.Length >= 2 && a[a.Length - 1] != b[b.Length - 1] && string.CompareOrdinal(a, 0, b, 0, a.Length - 1) == 0;
+    }
+
+    // rc14: "-am" and "-\u0103m" are two tenses of a verb ["\u00EEncercam" I was trying, "\u00EEncerc\u0103m" we try;
+    // "l\u0103sam" / "l\u0103s\u0103m"]: both real, so the one read stays
+    static bool PastForm(string w, string f)
+    {
+        return w.Length >= 4 && w.EndsWith("am", StringComparison.Ordinal) && f.EndsWith("\u0103m", StringComparison.Ordinal);
+    }
+
+    // the form of a word that real text writes in this place [see above]
+    public static string Pick(string prev, string w, string next)
+    {
+        if (w.Length < 2) return w;
+        string lw = w.ToLowerInvariant();
+        List<string> forms;
+        if (!byKey.TryGetValue(Key(lw), out forms)) return w;
+        string pl = prev == null ? null : prev.ToLowerInvariant();
+        int sw = Bi(prev, lw) + Bi(lw, next);
+        string best = lw; int sb = sw;
+        foreach (string f in forms)
+        {
+            if (f == lw || !OnlyAdds(lw, f) || PastForm(lw, f)) continue;
+            bool ending = LastOnly(lw, f);
+            // rc12: another ending only when the next word itself asks for it ["clipa asta", "cu siguran\u021Ba
+            // armelor", "Pentru ca Julia s\u0103"], and never after "ar", "a\u0219", "a" [the verb's own form: "ar exista"]
+            if (ending && next != null && Bi(f, next) <= Bi(lw, next)) continue;
+            if (ending && (pl == "ar" || pl == "a\u0219" || pl == "a")) continue;
+            // rc12: "s\u0103" always has a word after it ["\u00EEn\u021Belepciunea sa," stays]
+            if (f == "s\u0103" && next == null) continue;
+            int s = Bi(prev, f) + Bi(f, next); if (s > sb) { sb = s; best = f; }
+        }
+        // the words around it must clearly ask for the other form
+        if (best != lw && !(sb >= 3 && sb >= 4 * sw)) best = lw;
+        if (best == lw && Uni(lw) == 0)
+        {
+            // never written this way in real text: the most common other form, when it clearly leads
+            // [rc12: with the same last letter: the ending stays as read]
+            string b1 = null; int n1 = 0, n2 = 0;
+            char lc = lw[lw.Length - 1];
+            foreach (string f in forms)
+            {
+                if (f == lw || f[f.Length - 1] != lc || !OnlyAdds(lw, f) || PastForm(lw, f)) continue;
+                int c = Uni(f); if (c > n1) { n2 = n1; n1 = c; b1 = f; } else if (c > n2) n2 = c;
+            }
+            if (b1 != null && n1 >= 5 && n1 >= 3 * n2) best = b1;
+        }
+        if (best == lw) return w;
+        return CaseLike(w, best);
+    }
+
+    static bool Joined(string gap)
+    {
+        foreach (char c in gap) if (!char.IsWhiteSpace(c) && c != '-') return false;
+        return true;
+    }
+
+    // every word of a text checked against its neighbours [not across the end of a sentence]
+    public static string Restore(string text)
+    {
+        if (byKey.Count == 0 || string.IsNullOrEmpty(text)) return text;
+        var ms = Tok.Matches(text);
+        if (ms.Count == 0) return text;
+        var sb = new StringBuilder(text.Length + 8);
+        int last = 0;
+        for (int i = 0; i < ms.Count; i++)
+        {
+            Match m = ms[i];
+            string prev = null, next = null;
+            // [rc12: a neighbour only across spaces and a hyphen; a comma, a quote or a dash in between parts them]
+            if (i > 0) { int a = ms[i - 1].Index + ms[i - 1].Length; if (Joined(text.Substring(a, m.Index - a))) prev = ms[i - 1].Value; }
+            if (i + 1 < ms.Count) { int a = m.Index + m.Length; if (Joined(text.Substring(a, ms[i + 1].Index - a))) next = ms[i + 1].Value; }
+            sb.Append(text, last, m.Index - last);
+            sb.Append(Pick(prev, m.Value, next));
+            last = m.Index + m.Length;
+        }
+        sb.Append(text, last, text.Length - last);
+        return sb.ToString();
+    }
+}
+'@
 # 1.2.0: the denoise and grain settings, in the order the window lists them
 $Choices['scene_kf'] = @{ Values = @('0', '1'); Default = '0' }
 $Choices['knlm_protect'] = @{ Values = @('1', '0'); Default = '1' }
@@ -3301,6 +3611,10 @@ $ItemChoices = @(
     @{ Prop = 'SceneCrf'; Key = 'scene_crf' }
     @{ Prop = 'GrainColor'; Key = 'grain_color' }
     @{ Prop = 'SubOcr'; Key = 'sub_ocr' }
+    @{ Prop = 'OcrLearn'; Key = 'ocr_learn' }
+    @{ Prop = 'OcrFixes'; Key = 'ocr_fixes' }
+    @{ Prop = 'OcrWords'; Key = 'ocr_words' }
+    @{ Prop = 'OcrInk'; Key = 'ocr_ink' }
     @{ Prop = 'KnlmProtect'; Key = 'knlm_protect' }
     @{ Prop = 'KnlmRemove'; Key = 'knlm_remove' }
     @{ Prop = 'KnlmAdapt'; Key = 'knlm_adapt' }
@@ -4566,6 +4880,11 @@ function Get-GrainRef($shape = $null) {
                 $ok = $true
                 if ($tr.Scale -lt 0 -and $null -ne $shape -and $null -ne $shape.Ar -and [double]$shape.Gain -gt 0) { $scale = [math]::Min(1.0, [double]$shape.Gain / [math]::Pow(2.0, [int]$shape.Gss)) }
                 if ($errs.Count -gt 0) { $script:GrainNote = ('measured with ' + $(if ([string]$tr.Tbl -eq [string]$plainTbl -and [string]$plainTbl -ne [string]$tbl) { 'the plain table' } else { 'fewer options' }) + ' after: ' + $errs[0]) }
+                # 1.2.1-rc19: the table SVT-AV1 turned down is kept next to the plan [grain_ref_rejected.tbl], so
+                # it can be looked at; the measure from the plain table is scaled the same way, so nothing is lost
+                if ($errs.Count -gt 0 -and [string]$tbl -ne [string]$plainTbl -and (Test-Path -LiteralPath $tbl)) {
+                    try { Copy-Item -LiteralPath $tbl -Destination (Join-Path $WorkDir 'grain_ref_rejected.tbl') -Force; $script:GrainNote += ' [the table is kept as grain_ref_rejected.tbl]' } catch { }
+                }
                 break
             }
             $errs += (Get-ToolError ([string]$er))
@@ -4608,7 +4927,8 @@ function Invoke-Calibrate {
     $cache = Join-Path $WorkDir 'knlm_calibration.txt'
     # cal5 [1.1.1]: the measurement also holds the grain's shape; cal6 [rc3]: the shape is measured on the source;
     # cal8 [1.2.0-rc7]: texture check, strength trend over the chunks, grain by brightness and colour grain
-    $key = ('cal8|d={0}|a={1}|crop={2}|scalew={3}|pre={4}|size={5}|share={6}' -f $KnlD, $KnlA, $CropBox, $ScaleW, $PreFilter, (Get-Item -LiteralPath $Source).Length, $RemoveShare)
+    # [cal9, 1.2.1-rc19: the texture check's limit follows the grain, and floor0 is kept]
+    $key = ('cal9|d={0}|a={1}|crop={2}|scalew={3}|pre={4}|size={5}|share={6}' -f $KnlD, $KnlA, $CropBox, $ScaleW, $PreFilter, (Get-Item -LiteralPath $Source).Length, $RemoveShare)
     if (Test-Path -LiteralPath $cache) {
         $kv = Read-KeyValueFile $cache
         if ([string]$kv['key'] -eq $key -and (To-Num $kv['k']) -gt 0) {
@@ -4681,6 +5001,7 @@ function Invoke-Calibrate {
     #    grain. The frame differences have no texture in them, so when they find a different grain level the
     #    split between grain and picture follows them [within 0.5x to 1.4x, rc9].
     $floor = $curve[$CalGrid.Count - 1]
+    $floor0 = $floor
     $src = $curve[0]
     $grainLadder = [math]::Sqrt([math]::Max(0.0, $src * $src - $floor * $floor))
     $grain = $grainLadder
@@ -4690,7 +5011,11 @@ function Invoke-Calibrate {
         $gT = $look.GAll / [math]::Sqrt(2.0) / 64.0
         $qRaw = $gT / $grainLadder
         # rc9: down to 0.5x [rc7: 0.65x]; a clean digital film full of texture [Tears of Steel: 0.36] needs it
-        $q = [math]::Min(1.4, [math]::Max(0.5, $qRaw))
+        # 1.2.1-rc19: the more grain the ladder finds, the less the check may take off: 0.5x up to a ladder grain
+        # of 1.5, 0.75x from 2.5. An AVC Blu-ray carries part of the grain from frame to frame, so the frame
+        # differences see less of it [Home Alone 2: 1.48 against a ladder grain of 3.75]
+        $minQ = 0.5 + 0.25 * [math]::Min(1.0, [math]::Max(0.0, $grainLadder - 1.5))
+        $q = [math]::Min(1.4, [math]::Max($minQ, $qRaw))
         if ([math]::Abs($q - 1.0) -lt 0.05) { $q = 1.0 }
         $grain = [math]::Min($src * 0.98, $grainLadder * $q)
         $floor = [math]::Sqrt([math]::Max(0.0, $src * $src - $grain * $grain))
@@ -4812,7 +5137,7 @@ function Invoke-Calibrate {
     if ($null -ne $rs.Shape) { $gainText = $rs.Shape.Gain.ToString('0.####', $inv) }
     $lines = @(('key=' + $key), ('k=' + $k.ToString('0.######', $inv)), ('floor=' + $floor.ToString('0.####', $inv)), ('curve=' + ($pairs -join ';')), ('c400=' + $cv.ToString('0.0000', $inv)), ('info=' + $info),
         ('clean=' + $cleanText), ('shapestats=' + (@($stats | ForEach-Object { $_.ToString('0.######', $inv) }) -join ',')), ('ar=' + $arText), ('gss=' + $gssText), ('gain=' + $gainText), ('shape=' + $rs.Text),
-        ('kfit=' + $kfit), ('bands=' + $bandVals), ('cu=' + $cuText), ('cv=' + $cvText), ('texture=' + $q.ToString('0.###', $inv)))
+        ('kfit=' + $kfit), ('bands=' + $bandVals), ('cu=' + $cuText), ('cv=' + $cvText), ('texture=' + $q.ToString('0.###', $inv)), ('floor0=' + $floor0.ToString('0.####', $inv)))
     [System.IO.File]::WriteAllLines($cache, [string[]]$lines)
     Write-Output ('OK|{0}; {1}' -f $info, $rs.Text)
 }
@@ -5270,4 +5595,17 @@ function Invoke-GpuTest {
 # ---------------------------------------------------------------------------------------------
 function Pump-Ui {
     [System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([action] { }, [System.Windows.Threading.DispatcherPriority]::Background)
+}
+
+# 1.2.1-rc6: waits [ms] while the window keeps working: the window's own message loop runs in the meantime, so
+# minimising and restoring it from the taskbar, moving and drawing it work during a long read [Pump-Ui and a
+# sleep left the window deaf for most of the wait]
+function Wait-Ui([int]$ms) {
+    $frame = New-Object System.Windows.Threading.DispatcherFrame
+    $tm = New-Object System.Windows.Threading.DispatcherTimer
+    $tm.Interval = [TimeSpan]::FromMilliseconds([math]::Max(10, $ms))
+    $tm.Tag = $frame
+    $tm.Add_Tick({ param($sd, $e) $sd.Stop(); $sd.Tag.Continue = $false })
+    $tm.Start()
+    try { [System.Windows.Threading.Dispatcher]::PushFrame($frame) } finally { $tm.Stop() }
 }
